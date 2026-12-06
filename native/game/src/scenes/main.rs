@@ -219,6 +219,10 @@ impl Scene for Main {
         }
 
         // Main.js updates objects first, using the previous frame's scroll speed.
+        self.objects.update_traps(
+            &mut self.world, self.player.scroll_speed(), engine.input.held(Action::Interact),
+            engine.input.held(Action::Left), engine.input.held(Action::Right),
+        );
         let events = self.objects.update(&mut self.world, &self.player, dt);
         for (channel, sound) in events.flying_audio {
             match sound {
@@ -240,10 +244,12 @@ impl Scene for Main {
             }
         }
 
-        let damaged = events.fiend_hits > 0;
+        let damaged = events.fiend_hits > 0 || events.spike_hits > 0;
         if damaged {
-            if let Ok(channel) = Channel::all().play(engine.assets.sound("fiend-hit"), 0) {
-                channel.set_volume((FIEND_HIT_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+            if events.fiend_hits > 0 {
+                if let Ok(channel) = Channel::all().play(engine.assets.sound("fiend-hit"), 0) {
+                    channel.set_volume((FIEND_HIT_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+                }
             }
             self.health = self.health.saturating_sub(1);
             self.player.stun(&mut self.world);
@@ -268,8 +274,13 @@ impl Scene for Main {
                 }
             }
         }
-        let contacts = self.objects.step(&mut self.world, &self.player);
+        let contacts = self.objects.step_with_interact(&mut self.world, &self.player, engine.input.held(Action::Interact));
         if contacts.checkpoint {
+            if self.progress.progress > self.progress.checkpoint || !self.player.can_interact() {
+                if let Some(checkpoint) = contacts.trap_hint {
+                    self.objects.show_trap_hint(checkpoint, self.player.sprite_position(&self.world).0);
+                }
+            }
             if self.progress.progress > self.progress.checkpoint {
                 self.objects.clear_behind(engine, &mut self.world);
             }

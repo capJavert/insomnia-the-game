@@ -117,7 +117,7 @@ Orbs scroll with the other objects and bob in half-second intervals at 10 px/s.
 20 px-radius body and the player can interact. It rejects the pair before
 narrowphase, even if the circles would touch. The next update removes the orb
 from the broadphase and render list, plays the pickup sound, and awards one orb
-and up to one life. Circle–circle physics and traps remain for later slices.
+and up to one life. Circle–circle physics remains for later slices.
 
 ## Checkpoints and ground fiends
 
@@ -139,7 +139,20 @@ and up to one life. Circle–circle physics and traps remain for later slices.
   at 570 px/s down and left, then fly horizontally at 1425 px/s once their
   sprite reaches the low-flight threshold. A flying fiend can damage the player
   once on broadphase overlap and fades over half a second after the hit.
-- Traps and their interaction hints are deferred until their mechanics are active.
+## Traps
+
+- Traps use the 222×41 px sprite as their box and spawn half its height above
+  the level coordinate. They become dynamic (mass 1) when in view and kinematic
+  (mass 4) off screen, as in `Trap.update`.
+- Holding Interact during player AABB overlap starts following. Left moves the
+  trap at −400 px/s above x=200. Right moves it at 400 px/s while its left edge
+  is below x=640. Releasing Interact stops following; level scrolling resumes.
+- Trap/ground-fiend AABB overlap disables the hand's shape and fades its low
+  attack pose over half a second. The trap remains usable.
+- Dynamic boxes add angular contact terms, rotated bounds, convex–plane and
+  convex–convex contacts. Plane contacts share one averaged friction row.
+- Live web settling check at step 120: trap center y=1059.6007538 px.
+  Tests also cover landing on a platform and moving a trap into a hand.
 
 ## Validation
 
@@ -148,3 +161,14 @@ a standing jump, and a moving jump. The solid contact test compares sampled
 positions, velocities, and contact counts against the bundled p2.js for a flat
 landing, a slide down a rotated platform, and contact with a moving rock while
 standing on the floor.
+
+
+## Spikes and trap hint
+
+Spikes use a centered 391×244 px sprite and a box with 80% of the sprite's
+height. Main.handleContact suppresses physical contact and queues damage on
+player AABB overlap. Stunned players pass through them during recovery.
+
+The Level 1 trap checkpoint shows “Hold <A> and Move” on desktop or
+“Hold <Square> and Move” on Vita. The hint is centered at the player's x
+coordinate, 300 px above the checkpoint's level coordinate, for five seconds.

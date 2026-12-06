@@ -14,6 +14,8 @@ enum Attack {
     Ready,
     Pending,
     Cooldown(f32),
+    Trapped(f32),
+    Gone,
 }
 
 pub struct Fiend {
@@ -47,9 +49,25 @@ impl Fiend {
         }
     }
 
+    pub fn trap_hit(&mut self) {
+        if !matches!(self.attack, Attack::Trapped(_) | Attack::Gone) {
+            self.poses.play("low-hit");
+            self.attack = Attack::Trapped(0.0);
+        }
+    }
+
+    pub fn trapped(&self) -> bool {
+        matches!(self.attack, Attack::Trapped(_) | Attack::Gone)
+    }
+
     /// Returns true on the tick the attack sound should play.
     pub fn update(&mut self, dt: f32, distance: f64, jumping: bool) -> bool {
         match self.attack {
+            Attack::Trapped(elapsed) => {
+                self.attack = if elapsed + dt >= 0.5 { Attack::Gone } else { Attack::Trapped(elapsed + dt) };
+                return false;
+            }
+            Attack::Gone => return false,
             Attack::Pending => {
                 self.poses.play(if jumping { "high-hit" } else { "low-hit" });
                 self.attack = Attack::Cooldown(1.0);
@@ -78,10 +96,18 @@ impl Fiend {
     }
 
     pub fn render(&self, engine: &mut Engine, x: f64, y: f64) -> Result<(), String> {
+        let alpha = match self.attack {
+            Attack::Gone => return Ok(()),
+            Attack::Trapped(elapsed) => (255.0 * (1.0 - elapsed / 0.5)).round() as u8,
+            _ => u8::MAX,
+        };
         let src = engine.assets.frame(ATLAS, self.poses.frame());
         let w = src.width() as f32 * self.scale;
         let h = src.height() as f32 * self.scale;
         let dst = FRect::new(x as f32 - w / 2.0, y as f32 - h / 2.0, w, h);
-        engine.canvas.copy_f(engine.assets.texture(ATLAS), src, dst)
+        engine.assets.set_alpha(ATLAS, alpha);
+        let result = engine.canvas.copy_f(engine.assets.texture(ATLAS), src, dst);
+        engine.assets.set_alpha(ATLAS, u8::MAX);
+        result
     }
 }

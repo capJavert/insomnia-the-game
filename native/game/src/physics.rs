@@ -2,8 +2,7 @@
 // p2's algorithm and constants; see native/PHYSICS.md. Positions are in p2's
 // own space: metres, y up. Phaser's conversion is `px = -20 * m` on both axes.
 //
-// Only linear motion is modelled: every dynamic body in the game uses
-// fixedRotation, so the angular terms of p2's equations are always zero.
+// Player bodies have fixed rotation. Traps also use angular contact terms.
 
 use std::sync::Arc;
 
@@ -143,6 +142,9 @@ pub struct Body {
     mass: f64,
     inv_mass: f64,
     pub damping: f64,
+    pub angular_velocity: f64,
+    inv_inertia: f64,
+    angular_lambda: f64,
     shape: Shape,
     /// Whether this body belongs to a Phaser sprite; only pairs of two such
     /// bodies go through the postBroadphase filter (World.postBroadphaseHandler).
@@ -164,6 +166,9 @@ impl Body {
             mass,
             inv_mass,
             damping: DEFAULT_DAMPING,
+            angular_velocity: 0.0,
+            inv_inertia: 0.0,
+            angular_lambda: 0.0,
             shape,
             sprite,
             inv_mass_solve: 0.0,
@@ -191,10 +196,35 @@ impl Body {
         Self::kinematic_convex(position_px, Arc::new(fixtures))
     }
 
+    pub fn trap(position_px: (f64, f64), width: f64, height: f64) -> Self {
+        let mut body = Self::kinematic_box(position_px, width, height, 0.0);
+        body.mass = 4.0;
+        body.inv_inertia = 12.0 / (pxmi(width).powi(2) + pxmi(height).powi(2));
+        body
+    }
+
+    pub fn set_trap_dynamic(&mut self, dynamic: bool) {
+        self.kind = if dynamic { BodyType::Dynamic } else { BodyType::Kinematic };
+        self.mass = if dynamic { 1.0 } else { 4.0 };
+        self.inv_mass = if dynamic { 1.0 } else { 0.0 };
+    }
+
     fn bounds(&self) -> Aabb {
         let local = match &self.shape {
             Shape::Circle { radius } => Aabb { lower: [-radius; 2], upper: [*radius; 2] },
-            Shape::Convex(fixtures) => fixtures.bounds,
+            Shape::Convex(fixtures) => {
+                if self.angle == 0.0 { fixtures.bounds } else {
+                    let mut bounds = Aabb { lower: [f64::INFINITY; 2], upper: [f64::NEG_INFINITY; 2] };
+                    for &vertex in fixtures.polygons.iter().flatten() {
+                        let vertex = rotate(vertex, self.angle);
+                        for axis in 0..2 {
+                            bounds.lower[axis] = bounds.lower[axis].min(vertex[axis]);
+                            bounds.upper[axis] = bounds.upper[axis].max(vertex[axis]);
+                        }
+                    }
+                    bounds
+                }
+            }
             Shape::Plane => {
                 // p2.Plane.computeAABB uses the signed angle remainder.
                 let mut lower = [f64::NEG_INFINITY; 2];
@@ -305,7 +335,7 @@ impl World {
     /// Disables a consumed kinematic object without changing the other body IDs.
     pub fn deactivate_kinematic(&mut self, id: BodyId) {
         let body = &mut self.bodies[id];
-        debug_assert_eq!(body.kind, BodyType::Kinematic);
+
         body.velocity = [0.0; 2];
         self.axis_list.retain(|(active, _)| *active != id);
     }
@@ -318,6 +348,7 @@ impl World {
         for body in self.bodies.iter_mut().filter(|b| b.kind == BodyType::Dynamic) {
             body.force = add(body.force, scale(GRAVITY, body.mass));
             body.velocity = scale(body.velocity, (1.0 - body.damping).powf(h));
+            body.angular_velocity *= (1.0 - DEFAULT_DAMPING).powf(h);
         }
 
         // Broadphase + postBroadphase filter + narrowphase.
@@ -367,6 +398,12 @@ impl World {
             });
         }
         for (index, contact) in self.contacts.iter().enumerate() {
+            // p2 reduces multiple convex-plane contacts to one friction row.
+            if matches!(self.bodies[contact.body_a].shape, Shape::Plane)
+                && matches!(self.bodies[contact.body_b].shape, Shape::Convex(_))
+                && self.contacts[..index].iter().any(|c| c.body_a == contact.body_a && c.body_b == contact.body_b) {
+                continue;
+            }
             let (a, b, epsilon) = Equation::spook(FRICTION_STIFFNESS, FRICTION_RELAXATION, h);
             // runNarrowphase: slipForce = friction * |g| * reduced mass, where the
             // reduced mass is the dynamic body's mass against static/kinematic ones.
@@ -400,6 +437,7 @@ impl World {
         for body in &mut self.bodies {
             body.velocity = add(body.velocity, scale(body.force, body.inv_mass * h));
             body.position = add(body.position, scale(body.velocity, h));
+            body.angle += body.angular_velocity * h;
             body.force = [0.0; 2];
         }
     }
@@ -422,9 +460,30 @@ impl World {
                     });
                 }
             }
+            (Shape::Plane, Shape::Convex(fixtures)) => {
+                let normal = rotate([0.0, 1.0], bi.angle);
+                for vertices in &fixtures.polygons {
+                    for &vertex in vertices {
+                        let point = rotate(vertex, bj.angle);
+                        let relative = sub(add(bj.position, point), bi.position);
+                        let distance = dot(relative, normal);
+                        if distance <= 0.0 {
+                            contacts.push(Contact {
+                                body_a: first, body_b: second, normal_a: normal,
+                                point_a: sub(relative, scale(normal, distance)), point_b: point,
+                            });
+                        }
+                    }
+                }
+            }
             (Shape::Circle { radius }, Shape::Convex(fixtures)) => {
                 let center = sub(bi.position, bj.position);
                 for vertices in &fixtures.polygons {
+                    let rotated: Vec<_>;
+                    let vertices = if bj.angle != 0.0 {
+                        rotated = vertices.iter().map(|&v| rotate(v, bj.angle)).collect();
+                        &rotated
+                    } else { vertices };
                     if let Some((normal, point)) = circle_convex(center, *radius, vertices) {
                         contacts.push(Contact {
                             body_a: first,
@@ -433,6 +492,15 @@ impl World {
                             point_a: scale(normal, *radius),
                             point_b: point,
                         });
+                    }
+                }
+            }
+            (Shape::Convex(a), Shape::Convex(b)) => {
+                for polygon_a in &a.polygons {
+                    let vertices_a: Vec<_> = polygon_a.iter().map(|&v| add(bi.position, rotate(v, bi.angle))).collect();
+                    for polygon_b in &b.polygons {
+                        let vertices_b: Vec<_> = polygon_b.iter().map(|&v| add(bj.position, rotate(v, bj.angle))).collect();
+                        convex_contacts(first, second, bi.position, bj.position, &vertices_a, &vertices_b, contacts);
                     }
                 }
             }
@@ -445,15 +513,39 @@ impl World {
         for body in &mut self.bodies {
             body.inv_mass_solve = if body.kind == BodyType::Kinematic { 0.0 } else { body.inv_mass };
             body.vlambda = [0.0; 2];
+            body.angular_lambda = 0.0;
         }
 
         // Per equation: G = [-dir, dir]; B and invC from the state before solving.
         let gmult = |e: &Equation, va: V2, vb: V2| dot(e.dir, sub(vb, va));
+        let inv_inertia = |body: &Body| if body.kind == BodyType::Dynamic { body.inv_inertia } else { 0.0 };
+        let angular_g: Vec<_> = equations.iter().map(|e| {
+            let contact = &self.contacts[e.contact];
+            let (mut point_a, mut point_b) = (contact.point_a, contact.point_b);
+            if e.kind == EquationKind::Friction
+                && matches!(self.bodies[e.body_a].shape, Shape::Plane)
+                && matches!(self.bodies[e.body_b].shape, Shape::Convex(_)) {
+                let mut count = 0.0;
+                point_a = [0.0; 2];
+                point_b = [0.0; 2];
+                for c in &self.contacts {
+                    if c.body_a == e.body_a && c.body_b == e.body_b {
+                        point_a = add(point_a, c.point_a);
+                        point_b = add(point_b, c.point_b);
+                        count += 1.0;
+                    }
+                }
+                point_a = scale(point_a, 1.0 / count);
+                point_b = scale(point_b, 1.0 / count);
+            }
+            (-cross(point_a, e.dir), cross(point_b, e.dir))
+        }).collect();
         let mut rhs = Vec::with_capacity(equations.len());
         let mut inv_c = Vec::with_capacity(equations.len());
-        for e in equations {
+        for (index, e) in equations.iter().enumerate() {
             let (ba, bb) = (&self.bodies[e.body_a], &self.bodies[e.body_b]);
-            let gw = gmult(e, ba.velocity, bb.velocity);
+            let (ga, gb) = angular_g[index];
+            let gw = gmult(e, ba.velocity, bb.velocity) + ga * ba.angular_velocity + gb * bb.angular_velocity;
             let gimf = gmult(e, scale(ba.force, ba.inv_mass_solve), scale(bb.force, bb.inv_mass_solve));
             let b = match e.kind {
                 EquationKind::Contact => {
@@ -467,7 +559,8 @@ impl World {
                 EquationKind::Friction => -gw * e.b - h * gimf,
             };
             rhs.push(b);
-            let gimgt = dot(e.dir, e.dir) * (ba.inv_mass_solve + bb.inv_mass_solve);
+            let gimgt = dot(e.dir, e.dir) * (ba.inv_mass_solve + bb.inv_mass_solve)
+                + ga * ga * inv_inertia(ba) + gb * gb * inv_inertia(bb);
             inv_c.push(1.0 / (gimgt + e.epsilon));
         }
 
@@ -476,7 +569,9 @@ impl World {
         for _ in 0..SOLVER_ITERATIONS {
             let mut delta_total = 0.0;
             for (index, e) in equations.iter().enumerate() {
-                let gw_lambda = gmult(e, self.bodies[e.body_a].vlambda, self.bodies[e.body_b].vlambda);
+                let (ga, gb) = angular_g[index];
+                let gw_lambda = gmult(e, self.bodies[e.body_a].vlambda, self.bodies[e.body_b].vlambda)
+                    + ga * self.bodies[e.body_a].angular_lambda + gb * self.bodies[e.body_b].angular_lambda;
                 let mut delta = inv_c[index] * (rhs[index] - gw_lambda - e.epsilon * lambda[index]);
                 let next = lambda[index] + delta;
                 if next < e.min_force * h {
@@ -488,8 +583,10 @@ impl World {
                 // Equation.addToWlambda
                 let body_a = &mut self.bodies[e.body_a];
                 body_a.vlambda = sub(body_a.vlambda, scale(e.dir, body_a.inv_mass_solve * delta));
+                body_a.angular_lambda += ga * inv_inertia(body_a) * delta;
                 let body_b = &mut self.bodies[e.body_b];
                 body_b.vlambda = add(body_b.vlambda, scale(e.dir, body_b.inv_mass_solve * delta));
+                body_b.angular_lambda += gb * inv_inertia(body_b) * delta;
                 delta_total += delta.abs();
             }
             if delta_total * delta_total <= tolerance_squared {
@@ -498,6 +595,7 @@ impl World {
         }
         for body in &mut self.bodies {
             body.velocity = add(body.velocity, body.vlambda);
+            body.angular_velocity += body.angular_lambda;
         }
     }
 }
@@ -590,6 +688,67 @@ mod tests {
                     assert_eq!(world.contacts.iter().filter(|c| c.body_a == solid || c.body_b == solid).count(),
                         *contact_count, "{name} step {step}");
                 }
+            }
+        }
+    }
+}
+
+
+// p2.convexConvex: choose the least-penetrating axis and test the two
+// incident vertices against the reference edge and its two neighbors.
+fn convex_contacts(a: BodyId, b: BodyId, pos_a: V2, pos_b: V2, vertices_a: &[V2], vertices_b: &[V2], contacts: &mut Vec<Contact>) {
+    let edge_normal = |vertices: &[V2], edge: usize| {
+        rotate90cw(unit(sub(vertices[(edge + 1) % vertices.len()], vertices[edge])))
+    };
+    let project = |vertices: &[V2], axis: V2| {
+        vertices.iter().map(|&v| dot(v, axis)).fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(lo, hi), value| (lo.min(value), hi.max(value)),
+        )
+    };
+    let mut best = f64::NEG_INFINITY;
+    let mut separating_axis = [0.0; 2];
+    for vertices in [vertices_a, vertices_b] {
+        for edge in 0..vertices.len() {
+            let axis = edge_normal(vertices, edge);
+            let (lo_a, hi_a) = project(vertices_a, axis);
+            let (lo_b, hi_b) = project(vertices_b, axis);
+            let gap = (lo_a - hi_b).max(lo_b - hi_a);
+            if gap > 0.0 { return; }
+            if gap > best {
+                best = gap;
+                separating_axis = axis;
+            }
+        }
+    }
+    if dot(separating_axis, sub(pos_b, pos_a)) > 0.0 {
+        separating_axis = scale(separating_axis, -1.0);
+    }
+    let closest = |vertices: &[V2], axis: V2| {
+        (0..vertices.len()).max_by(|&i, &j| {
+            dot(edge_normal(vertices, i), axis).total_cmp(&dot(edge_normal(vertices, j), axis))
+        }).unwrap()
+    };
+    let edge_a = closest(vertices_a, scale(separating_axis, -1.0));
+    let edge_b = closest(vertices_b, separating_axis);
+    for (a, b, pos_a, pos_b, va, vb, edge_a, edge_b) in [
+        (b, a, pos_b, pos_a, vertices_b, vertices_a, edge_b, edge_a),
+        (a, b, pos_a, pos_b, vertices_a, vertices_b, edge_a, edge_b),
+    ] {
+        for incident in edge_b..edge_b + 2 {
+            let point = vb[incident % vb.len()];
+            let inside = [va.len() + edge_a - 1, edge_a, edge_a + 1].iter().all(|&edge| {
+                let edge = edge % va.len();
+                dot(edge_normal(va, edge), sub(point, va[edge])) <= 0.0
+            });
+            if inside {
+                let normal = edge_normal(va, edge_a);
+                let depth = dot(normal, sub(point, va[edge_a]));
+                contacts.push(Contact {
+                    body_a: a, body_b: b, normal_a: normal,
+                    point_a: sub(sub(point, scale(normal, depth)), pos_a),
+                    point_b: sub(point, pos_b),
+                });
             }
         }
     }

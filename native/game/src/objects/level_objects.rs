@@ -7,6 +7,7 @@ use sdl2::pixels::Color;
 use sdl2::rect::FRect;
 
 use crate::engine::sprite::FrameId;
+use crate::engine::text::TextStyle;
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{ObjectKind, Placement};
 use crate::physics::{Body, BodyId, ConvexFixtures, World};
@@ -14,6 +15,20 @@ use crate::physics::{Body, BodyId, ConvexFixtures, World};
 use super::fiend::{self, Fiend};
 use super::flying_fiend::{FlyingFiend, FrameSizes, IdleSound};
 use super::player::Player;
+use super::trap::{self, Trap};
+
+const SPIKES: &str = "spikes";
+const SPIKE_WIDTH: f64 = 391.0;
+const SPIKE_HEIGHT: f64 = 244.0;
+#[cfg(not(target_os = "vita"))]
+const TRAP_HINT: &str = "Hold <A> and Move";
+#[cfg(target_os = "vita")]
+const TRAP_HINT: &str = "Hold <Square> and Move";
+
+struct TrapHint {
+    remaining: f32,
+    position: (f32, f32),
+}
 
 const ROCK: &str = "rock";
 const PLATFORM: &str = "platform-fill";
@@ -25,9 +40,12 @@ const ORB_HALF_CYCLE: u64 = crate::UPDATES_PER_SECOND / 2;
 
 enum Object {
     Rock,
+    Trap(Trap),
     Platform { width: i32, height: i32, angle: i32 },
     Orb(Orb),
     Checkpoint,
+    TrapCheckpoint(TrapHint),
+    Spikes { pending: bool },
     Finish,
     Fiend(Fiend),
     FlyingFiend { enemy: FlyingFiend, idle_channel: Channel },
@@ -46,6 +64,7 @@ enum PlayerOverlap {
 pub struct ObjectEvents {
     pub orbs: u32,
     pub fiend_hits: u32,
+    pub spike_hits: u32,
     pub flying_audio: Vec<(Channel, IdleSound)>,
 }
 
@@ -59,6 +78,7 @@ enum Orb {
 #[derive(Default)]
 pub struct PlayerContacts {
     pub checkpoint: bool,
+    pub trap_hint: Option<BodyId>,
     pub finish: bool,
 }
 
@@ -112,14 +132,26 @@ impl LevelObjects {
                         Object::Platform { width, height, angle },
                     )
                 }
+                ObjectKind::Spikes => (
+                    Body::kinematic_box((x, y), SPIKE_WIDTH, SPIKE_HEIGHT * 0.8, 0.0),
+                    Object::Spikes { pending: false },
+                ),
+                ObjectKind::Trap => (
+                    Trap::body(x, f64::from(item.y)),
+                    Object::Trap(Trap::default()),
+                ),
                 ObjectKind::Orb => (
                     Body::kinematic_circle((x, y - orb_half_size), ORB_RADIUS),
                     Object::Orb(Orb::Visible),
                 ),
-                ObjectKind::Checkpoint | ObjectKind::Finish => {
+                ObjectKind::Checkpoint | ObjectKind::TrapCheckpoint | ObjectKind::Finish => {
                     let height = f64::from(GAME_HEIGHT);
                     let body = Body::kinematic_box((x, y - height / 2.0), CHECKPOINT_WIDTH, height, 0.0);
-                    let object = if matches!(item.kind, ObjectKind::Finish) { Object::Finish } else { Object::Checkpoint };
+                    let object = match item.kind {
+                        ObjectKind::Finish => Object::Finish,
+                        ObjectKind::TrapCheckpoint => Object::TrapCheckpoint(TrapHint { remaining: 0.0, position: (0.0, (y - 300.0) as f32) }),
+                        _ => Object::Checkpoint,
+                    };
                     (body, object)
                 }
                 ObjectKind::Fiend { scale } => {
@@ -154,6 +186,11 @@ impl LevelObjects {
         let player_x = player.sprite_position(world).0;
         for (body, object) in &mut self.objects {
             match object {
+                Object::Spikes { pending } => {
+                    events.spike_hits += u32::from(*pending);
+                    *pending = false;
+                }
+                Object::TrapCheckpoint(hint) => hint.remaining = (hint.remaining - dt).max(0.0),
                 Object::Orb(Orb::Visible) => world.bodies[*body].set_velocity_y_px(bob_speed),
                 Object::Orb(state @ Orb::PendingCollection) => {
                     world.deactivate_kinematic(*body);
@@ -162,6 +199,7 @@ impl LevelObjects {
                     continue;
                 }
                 Object::Orb(Orb::Collected) => continue,
+                Object::Trap(_) => continue,
                 Object::Fiend(fiend) => {
                     let distance = world.bodies[*body].position_px().0 - player_x;
                     if fiend.update(dt, distance, player.is_jumping()) {
@@ -191,19 +229,65 @@ impl LevelObjects {
         events
     }
 
+    pub fn update_traps(&mut self, world: &mut World, scroll_speed: f64, interact: bool, left: bool, right: bool) {
+        for (body, object) in &mut self.objects {
+            if let Object::Trap(trap) = object {
+                trap.update(&mut world.bodies[*body], scroll_speed, interact, left, right);
+            }
+        }
+    }
+
+    fn allows_object_contact(&mut self, a: BodyId, b: BodyId) -> bool {
+        if self.trap_hits_fiend(a, b) { return false; }
+        for id in [a, b] {
+            if let Ok(index) = self.objects.binary_search_by_key(&id, |(id, _)| *id) {
+                if matches!(self.objects[index].1, Object::Orb(_) | Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Spikes { .. } | Object::Fiend(_) | Object::FlyingFiend { .. }) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn trap_hits_fiend(&mut self, a: BodyId, b: BodyId) -> bool {
+        let find = |id| self.objects.binary_search_by_key(&id, |(id, _)| *id).ok();
+        let (Some(a), Some(b)) = (find(a), find(b)) else { return false };
+        let fiend = match (&self.objects[a].1, &self.objects[b].1) {
+            (Object::Trap(_), Object::Fiend(_)) => b,
+            (Object::Fiend(_), Object::Trap(_)) => a,
+            _ => return false,
+        };
+        if let Object::Fiend(fiend) = &mut self.objects[fiend].1 {
+            fiend.trap_hit();
+        }
+        true
+    }
+
     /// Main.handleContact receives sprite pairs on AABB overlap.
-    fn handle_player_overlap(&mut self, other: BodyId, can_interact: bool, can_take_hit: bool) -> PlayerOverlap {
+    fn handle_player_overlap(&mut self, other: BodyId, can_interact: bool, can_take_hit: bool, interact: bool) -> PlayerOverlap {
         let Ok(index) = self.objects.binary_search_by_key(&other, |(id, _)| *id) else {
             return if can_interact { PlayerOverlap::Solid } else { PlayerOverlap::Ignore };
         };
         let object = &mut self.objects[index].1;
-        if matches!(object, Object::Checkpoint) {
+        if matches!(object, Object::Checkpoint | Object::TrapCheckpoint(_)) {
             return PlayerOverlap::Checkpoint;
         }
         if !can_interact {
             return PlayerOverlap::Ignore;
         }
         match object {
+            Object::Spikes { pending } => {
+                if can_take_hit {
+                    *pending = true;
+                    PlayerOverlap::Hit
+                } else {
+                    PlayerOverlap::Ignore
+                }
+            }
+            Object::Trap(trap) => {
+                trap.overlap(interact);
+                PlayerOverlap::Ignore
+            }
             Object::Orb(state) => {
                 if *state == Orb::Visible {
                     *state = Orb::PendingCollection;
@@ -221,15 +305,29 @@ impl LevelObjects {
         }
     }
 
+    #[cfg(test)]
     pub fn step(&mut self, world: &mut World, player: &Player) -> PlayerContacts {
+        self.step_with_interact(world, player, false)
+    }
+
+    pub fn step_with_interact(&mut self, world: &mut World, player: &Player, interact: bool) -> PlayerContacts {
         let mut contacts = PlayerContacts::default();
         let mut hit = false;
+        // Trap destruction is queued in the broadphase; disable the hand's
+        // shape after stepping so subsequent frames cannot damage the player.
         world.step(crate::FIXED_STEP, &mut |a, b| {
-            let other = if a == player.body { b } else if b == player.body { a } else { return true };
-            match self.handle_player_overlap(other, player.can_interact(), !hit) {
+            let other = if a == player.body { b } else if b == player.body { a } else { return self.allows_object_contact(a, b) };
+            match self.handle_player_overlap(other, player.can_interact(), !hit, interact) {
                 PlayerOverlap::Solid => return true,
                 PlayerOverlap::Ignore => {}
-                PlayerOverlap::Checkpoint => contacts.checkpoint = true,
+                PlayerOverlap::Checkpoint => {
+                    contacts.checkpoint = true;
+                    if let Ok(index) = self.objects.binary_search_by_key(&other, |(id, _)| *id) {
+                        if matches!(self.objects[index].1, Object::TrapCheckpoint(_)) {
+                            contacts.trap_hint = Some(other);
+                        }
+                    }
+                }
                 PlayerOverlap::Finish => {
                     contacts.finish = true;
                     return true;
@@ -238,7 +336,21 @@ impl LevelObjects {
             }
             false
         });
+        for (body, object) in &self.objects {
+            if matches!(object, Object::Fiend(fiend) if fiend.trapped()) {
+                world.deactivate_kinematic(*body);
+            }
+        }
         contacts
+    }
+
+    pub fn show_trap_hint(&mut self, checkpoint: BodyId, player_x: f64) {
+        if let Ok(index) = self.objects.binary_search_by_key(&checkpoint, |(id, _)| *id) {
+            if let Object::TrapCheckpoint(hint) = &mut self.objects[index].1 {
+                hint.position.0 = player_x as f32;
+                hint.remaining = 5.0;
+            }
+        }
     }
 
     /// Checkpoint cleanup: discard sprites that have already passed the left edge.
@@ -260,8 +372,10 @@ impl LevelObjects {
     fn half_width(engine: &Engine, object: &Object, rock_radius: f64, orb_half_size: f64) -> f64 {
         match object {
             Object::Rock => rock_radius,
+            Object::Spikes { .. } => SPIKE_WIDTH / 2.0,
+            Object::Trap(_) => trap::WIDTH / 2.0,
             Object::Orb(_) => orb_half_size,
-            Object::Checkpoint | Object::Finish => CHECKPOINT_WIDTH / 2.0,
+            Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Finish => CHECKPOINT_WIDTH / 2.0,
             Object::Fiend(fiend) => fiend.half_width(engine),
             Object::FlyingFiend { enemy, .. } => enemy.half_width(),
             Object::Platform { width, height, .. } => f64::from(*width).hypot(f64::from(*height)) / 2.0,
@@ -271,6 +385,12 @@ impl LevelObjects {
     pub fn render(&self, engine: &mut Engine, world: &World) -> Result<(), String> {
         for (body, object) in &self.objects {
             let (x, y) = world.bodies[*body].position_px();
+            if let Object::TrapCheckpoint(hint) = object {
+                if hint.remaining > 0.0 {
+                    engine.text.draw(&mut engine.canvas, TRAP_HINT, &TextStyle::hud(28), hint.position, (0.5, 0.5), 1.0)?;
+                }
+                continue;
+            }
             if matches!(object, Object::Orb(Orb::Collected) | Object::Checkpoint | Object::Finish) {
                 continue;
             }
@@ -280,11 +400,18 @@ impl LevelObjects {
             }
 
             match *object {
+                Object::Trap(_) => {
+                    let src = engine.assets.frame(trap::TEXTURE, &FrameId::Index(0));
+                    let dst = FRect::new((x - trap::WIDTH / 2.0) as f32, (y - trap::HEIGHT / 2.0) as f32, trap::WIDTH as f32, trap::HEIGHT as f32);
+                    engine.canvas.copy_ex_f(engine.assets.texture(trap::TEXTURE), src, dst,
+                        world.bodies[*body].angle.to_degrees(), None, false, false)?;
+                }
+                Object::Spikes { .. } => engine.draw_frame(SPIKES, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Rock => engine.draw_frame(ROCK, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Orb(_) => engine.draw_frame(ORB, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Fiend(ref fiend) => fiend.render(engine, x, y)?,
                 Object::FlyingFiend { ref enemy, .. } => enemy.render(engine, x, y)?,
-                Object::Checkpoint | Object::Finish => {}
+                Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Finish => {}
                 Object::Platform { width, height, angle } => {
                     let (width, height) = (width as f32, height as f32);
                     let rect = FRect::new(x as f32 - width / 2.0, y as f32 - height / 2.0, width, height);
@@ -323,7 +450,7 @@ mod tests {
             world.step(crate::FIXED_STEP, &mut |a, b| {
                 assert!((a, b) == (player.body, orb) || (a, b) == (orb, player.body));
                 overlaps += 1;
-                assert_eq!(objects.handle_player_overlap(orb, can_interact, true), PlayerOverlap::Ignore);
+                assert_eq!(objects.handle_player_overlap(orb, can_interact, true, false), PlayerOverlap::Ignore);
                 false
             });
             assert!(world.contacts.is_empty());
@@ -379,6 +506,67 @@ mod tests {
         player.update(&mut world, Controls::default(), &mut level);
         assert!(player.can_interact());
         assert_eq!(player.scroll_speed(), 0.0);
+    }
+
+    #[test]
+    fn moving_trap_disables_ground_fiend_without_hurting_player() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let player = Player::new(&mut world, 300.0, 990.0);
+        let trap = world.add(Trap::body(400.0, 0.0));
+        let fiend = Fiend::new(0.8);
+        let hand = world.add(Body::kinematic_circle((680.0, 953.5), fiend.radius()));
+        let mut objects = LevelObjects {
+            objects: vec![(trap, Object::Trap(Trap::default())), (hand, Object::Fiend(fiend))],
+            rock_radius: 228.0,
+            orb_half_size: 45.0,
+            bob_tick: 0,
+        };
+        for _ in 0..90 {
+            objects.update_traps(&mut world, 0.0, true, false, true);
+            let events = objects.update(&mut world, &player, crate::FIXED_STEP as f32);
+            assert_eq!(events.fiend_hits, 0);
+            objects.step_with_interact(&mut world, &player, true);
+        }
+        assert!(matches!(&objects.objects[1].1, Object::Fiend(fiend) if fiend.trapped()));
+        let events = objects.update(&mut world, &player, crate::FIXED_STEP as f32);
+        assert_eq!(events.fiend_hits, 0);
+    }
+
+    #[test]
+    fn spikes_damage_once_then_allow_stunned_recovery() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut player = Player::new(&mut world, 500.0, 990.0);
+        let spikes = world.add(Body::kinematic_box((650.0, 1080.0), SPIKE_WIDTH, SPIKE_HEIGHT * 0.8, 0.0));
+        let mut objects = LevelObjects {
+            objects: vec![(spikes, Object::Spikes { pending: false })],
+            rock_radius: 228.0, orb_half_size: 45.0, bob_tick: 0,
+        };
+        objects.step(&mut world, &player);
+        assert!(world.contacts.iter().all(|c| c.body_a != spikes && c.body_b != spikes));
+        let events = objects.update(&mut world, &player, crate::FIXED_STEP as f32);
+        assert_eq!(events.spike_hits, 1);
+        assert_eq!(events.fiend_hits, 0);
+        player.stun(&mut world);
+        objects.step(&mut world, &player);
+        assert_eq!(objects.update(&mut world, &player, crate::FIXED_STEP as f32).spike_hits, 0);
+    }
+
+    #[test]
+    fn trap_hint_is_visible_for_five_seconds_at_player_position() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let player = Player::new(&mut world, 500.0, 990.0);
+        let checkpoint = world.add(Body::kinematic_box((500.0, 540.0), CHECKPOINT_WIDTH, 1080.0, 0.0));
+        let mut objects = LevelObjects {
+            objects: vec![(checkpoint, Object::TrapCheckpoint(TrapHint { remaining: 0.0, position: (0.0, 780.0) }))],
+            rock_radius: 228.0, orb_half_size: 45.0, bob_tick: 0,
+        };
+        assert_eq!(objects.step(&mut world, &player).trap_hint, Some(checkpoint));
+        objects.show_trap_hint(checkpoint, 500.0);
+        let dt = crate::FIXED_STEP as f32;
+        for _ in 0..299 { objects.update(&mut world, &player, dt); }
+        assert!(matches!(&objects.objects[0].1, Object::TrapCheckpoint(hint) if hint.remaining > 0.0 && hint.position == (500.0, 780.0)));
+        for _ in 0..2 { objects.update(&mut world, &player, dt); }
+        assert!(matches!(&objects.objects[0].1, Object::TrapCheckpoint(hint) if hint.remaining == 0.0));
     }
 
 }
