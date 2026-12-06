@@ -58,7 +58,7 @@ pub struct Input {
     open: Vec<GameController>,
     held: HashSet<Action>,
     pressed: HashSet<Action>,
-    /// Taps / clicks this frame, in game coordinates.
+    /// Taps / clicks pending the next update, in game coordinates.
     pub taps: Vec<(i32, i32)>,
     /// Last mouse position in game coordinates, for menu hover on desktop.
     pub pointer: Option<(i32, i32)>,
@@ -77,7 +77,7 @@ impl Input {
         }
     }
 
-    pub fn begin_frame(&mut self) {
+    pub fn finish_update(&mut self) {
         self.pressed.clear();
         self.taps.clear();
     }
@@ -90,7 +90,7 @@ impl Input {
         self.pressed.contains(&action)
     }
 
-    /// A one-frame press from a --input script (not held).
+    /// A one-update press from a --input script (not held).
     pub fn inject(&mut self, action: Action) {
         self.pressed.insert(action);
     }

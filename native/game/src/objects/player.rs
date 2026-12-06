@@ -233,7 +233,7 @@ mod tests {
         let mut level = Level { progress: 0, checkpoint: 0, mid_tile_x: 0.0 };
         let mut out = Vec::new();
 
-        let mut record = |player: &Player, world: &World| {
+        let record = |player: &Player, world: &World| {
             let body = &world.bodies[player.body];
             let ((x, y), (vx, vy)) = (body.position_px(), body.velocity_px());
             // Before any play() Phaser's currentAnim is the last one added ("falling").
@@ -266,6 +266,51 @@ mod tests {
         run("", 30, true, &none, &mut out);
         run("jumpRight", 100, true, &|i| Controls { right: i < 80, up: i < 1, ..Default::default() }, &mut out);
         out
+    }
+
+    #[test]
+    fn walking_jumping_and_scrolling_match_at_different_render_rates() {
+        use std::time::Duration;
+
+        let simulate = |fps: u64| {
+            let mut clock = crate::UpdateClock::default();
+            let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+            let mut player = Player::new(&mut world, 150.0, 985.0);
+            let mut level = Level { progress: 0, checkpoint: 0, mid_tile_x: 0.0 };
+            let platform = world.add(crate::physics::Body::kinematic_box((1120.0, 1040.0), 180.0, 40.0, 0.0));
+            let mut motion = Vec::new();
+            let mut previous_frame = 0;
+            for frame in 1..=4 * fps {
+                let frame_time = frame * crate::NANOS_PER_SECOND / fps;
+                let steps = clock.steps_due(Duration::from_nanos(frame_time - previous_frame));
+                previous_frame = frame_time;
+                for _ in 0..steps {
+                    let step = motion.len();
+                    world.bodies[platform].set_velocity_x_px(player.scroll_speed());
+                    let keys = Controls {
+                        right: step >= 20,
+                        up: step == 92,
+                        ..Default::default()
+                    };
+                    player.update(&mut world, keys, &mut level);
+                    world.step(crate::FIXED_STEP, &mut |_, _| true);
+                    motion.push((
+                        world.bodies[player.body].position_px(),
+                        world.bodies[platform].position_px(),
+                    ));
+                }
+            }
+            motion
+        };
+
+        let baseline = simulate(60);
+        assert_eq!(baseline.len(), 240);
+        assert!(baseline.iter().any(|&(player, _)| player.1 < 850.0));
+        let (_, (platform_x, _)) = baseline.last().unwrap();
+        assert!(*platform_x < 1120.0);
+        for fps in [30, 40, 120] {
+            assert_eq!(simulate(fps), baseline, "{fps} FPS");
+        }
     }
 
     #[test]

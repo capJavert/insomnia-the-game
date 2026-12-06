@@ -94,6 +94,24 @@ impl Assets {
         }
     }
 
+    pub fn load_polygons(&self, key: &str, object: &str) -> Result<Vec<Vec<[f64; 2]>>, String> {
+        let path = self.physics.get(key).ok_or_else(|| format!("physics asset not loaded: {key}"))?;
+        let text = std::fs::read_to_string(asset_path(path)).map_err(|e| format!("{path}: {e}"))?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        let fixtures = json[object].as_array().filter(|fixtures| !fixtures.is_empty())
+            .ok_or_else(|| format!("{path}: no fixtures for {object}"))?;
+        fixtures.iter().map(|fixture| {
+            let invalid = || format!("{path}: invalid polygon for {object}");
+            let coordinates = fixture["shape"].as_array().ok_or_else(invalid)?;
+            if coordinates.len() < 6 || coordinates.len() % 2 != 0 {
+                return Err(invalid());
+            }
+            coordinates.chunks_exact(2).map(|xy| {
+                Ok([xy[0].as_f64().ok_or_else(invalid)?, xy[1].as_f64().ok_or_else(invalid)?])
+            }).collect()
+        }).collect()
+    }
+
     pub fn sound(&self, key: &str) -> &Chunk {
         self.sounds.get(key).unwrap_or_else(|| panic!("sound not loaded: {key}"))
     }

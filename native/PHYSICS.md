@@ -12,9 +12,12 @@ the running web build in Chrome.
 ## Units and stepping
 
 - 20 px = 1 m. Phaser flips y: `pxmi(v) = -0.05 * v`, `mpxi(v) = -20 * v`.
-- `world.step(1/60)` once per game frame (`useElapsedTime = false`): fixed step,
-  no accumulator. On web, slower frame rates run physics in slow motion; we step
-  1/60 per frame at 60 fps.
+- Phaser calls `world.step(1/60)` once per logic update (`useElapsedTime = false`).
+  Its default loop allows at most one update per rendered frame, so it can fall
+  behind below 60 FPS.
+- The native loop schedules 60 updates per second independently of rendering.
+  Frames may run zero or several fixed physics steps. After a stall the loop
+  catches up by at most 100 ms of elapsed time per frame.
 - Gravity `p2.gravity.y = 1800` px/s² → `[0, -90]` m/s² (*live*).
 
 ## Step order (`World.internalStep`)
@@ -93,14 +96,27 @@ top y = 0, bottom y = 1080 (normal up).
     animation and offset y -50; on landing the animation stops, offset back to 10.
 - `getSpeed()` (world scroll speed for level objects) = `-speed / modifier`.
 
-## Out of scope for the player step, needed in phase 3
+## Rocks and platforms
 
-Circle–convex (rocks from rock-physics.json, rotated platform boxes, spikes,
-pond, obstacles) and circle–circle narrowphase, kinematic level objects moving
-at `getSpeed()`, the Trap's dynamic body, and the `postBroadphase` filter.
+- Rocks use both convex fixtures from `objects/rock-physics.json`, with the
+  PhysicsEditor coordinates centered on the 456×469 sprite as in Phaser's
+  `Body.loadPolygon`. Each fixture can contribute a contact.
+- Platforms use the same circle–convex test with the four p2 box vertices.
+  `Bitmap.render` lifts the body center by half its height and then rotates
+  the body and sprite together.
+- The x-axis sweep orders overlapping pairs by the AABB lower bound, as in
+  p2's SAP broadphase. The exact test tries an edge contact first and falls
+  back to the first vertex inside the circle.
+- Both objects are kinematic. `Main.update` sets their x velocity from the
+  player's previous `getSpeed()` before updating the player and stepping p2.
+
+Circle–circle contacts, dynamic traps, and broadphase gameplay interactions
+remain for later slices.
 
 ## Validation
 
-Chrome traces of the web build (body position/velocity per physics step) for:
-settling from spawn, standing, walking left/right, a jump from rest, and a
-jump while moving, compared against scripted `--input` runs of the port.
+The player test replays the web traces for settling, walking in both directions,
+a standing jump, and a moving jump. The solid contact test compares sampled
+positions, velocities, and contact counts against the bundled p2.js for a flat
+landing, a slide down a rotated platform, and contact with a moving rock while
+standing on the floor.

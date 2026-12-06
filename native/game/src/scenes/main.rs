@@ -1,6 +1,5 @@
-// states/Main.js, the game itself. Step 1c covers everything except the
-// player, level objects and physics: backgrounds, sun/moon, weather, sounds,
-// HUD, the level intro message and quitting back to the menu.
+// states/Main.js: the game scene, including the player, solid geometry,
+// backgrounds, weather, HUD and level messages.
 
 use sdl2::mixer::Channel;
 use sdl2::pixels::Color;
@@ -14,6 +13,7 @@ use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{self, Level};
 use crate::objects::player::{Controls, Level as Progress, Player};
+use crate::objects::solids::Solids;
 use crate::physics::World;
 use crate::objects::weather::Weather;
 
@@ -29,7 +29,6 @@ const PLAYER_START: (f64, f64) = (150.0, GAME_HEIGHT as f64 - 95.0);
 // game.world.setBounds(-1024, 0, width + 1024, height) before P2 starts.
 const WORLD_LEFT: f64 = -1024.0;
 // Phaser steps P2 by a fixed 1/60 s each frame (useElapsedTime = false).
-const PHYSICS_STEP: f64 = 1.0 / 60.0;
 const DROP_VOLUME: f32 = 0.1;
 const INTRO_SECONDS: f32 = 4.0;
 const INTRO_TEXT_FADE: f32 = 0.5;
@@ -79,6 +78,7 @@ pub struct Main {
     progress: Progress,
     world: World,
     player: Player,
+    solids: Solids,
     weather: Weather,
     bottom_tile_x: f32,
     /// clearStartMessage fires after INTRO_SECONDS and starts the fade-out.
@@ -103,6 +103,8 @@ impl Main {
         let mut world = World::with_bounds(WORLD_LEFT, 0.0, GAME_WIDTH as f64 - WORLD_LEFT, GAME_HEIGHT as f64);
         let player = Player::new(&mut world, PLAYER_START.0, PLAYER_START.1);
 
+        let solids = Solids::spawn(engine, &mut world, level.solids)?;
+
         Ok(Self {
             level_id,
             level,
@@ -111,6 +113,7 @@ impl Main {
             progress: Progress { progress: 0, checkpoint: 0, mid_tile_x: 0.0 },
             world,
             player,
+            solids,
             weather: Weather::new(engine, level.fog)?,
             bottom_tile_x: 0.0,
             intro_timer: Timer::new(INTRO_SECONDS),
@@ -174,6 +177,9 @@ impl Scene for Main {
             }
         }
 
+        // Main.js updates objects first, using the previous frame's scroll speed.
+        self.solids.scroll(&mut self.world, self.player.scroll_speed());
+
         // game.ready is set when the intro starts fading; until then update()
         // returns before the player is updated. Physics steps regardless.
         if self.intro_fading {
@@ -189,8 +195,8 @@ impl Scene for Main {
                 }
             }
         }
-        // No level objects yet, so the postBroadphase filter has nothing to decide.
-        self.world.step(PHYSICS_STEP, &mut |_, _| true);
+        // Main.handleContact allows rock and platform contacts.
+        self.world.step(crate::FIXED_STEP, &mut |_, _| true);
         self.player.animate(dt);
         Ok(None)
     }
@@ -204,7 +210,7 @@ impl Scene for Main {
         self.player.render(engine, &self.world)?;
         let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
         engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
-        // (level objects go here)
+        self.solids.render(engine, &self.world)?;
         self.weather.render_rain(engine)?;
         self.weather.render_fog(engine)?;
         self.render_hud(engine)?;

@@ -5,6 +5,8 @@
 // Only linear motion is modelled: every dynamic body in the game uses
 // fixedRotation, so the angular terms of p2's equations are always zero.
 
+use std::sync::Arc;
+
 /// Phaser.Physics.P2#pxmi: pixels to p2 metres.
 pub fn pxmi(v: f64) -> f64 {
     v * -0.05
@@ -16,6 +18,15 @@ pub fn mpxi(v: f64) -> f64 {
 }
 
 type V2 = [f64; 2];
+
+fn cross(a: V2, b: V2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn unit(v: V2) -> V2 {
+    let length = dot(v, v).sqrt();
+    if length > 0.0 { scale(v, 1.0 / length) } else { v }
+}
 
 fn dot(a: V2, b: V2) -> f64 {
     a[0] * b[0] + a[1] * b[1]
@@ -69,10 +80,47 @@ pub enum BodyType {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Shape {
+struct Aabb {
+    lower: V2,
+    upper: V2,
+}
+
+impl Aabb {
+    fn translated(self, position: V2) -> Self {
+        Self { lower: add(self.lower, position), upper: add(self.upper, position) }
+    }
+}
+
+/// Convex fixtures in metres, relative to the body, with its fixed rotation
+/// already applied. Rocks share one copy of their two PhysicsEditor fixtures.
+#[derive(Debug)]
+pub struct ConvexFixtures {
+    polygons: Vec<Vec<V2>>,
+    bounds: Aabb,
+}
+
+impl ConvexFixtures {
+    pub fn from_pixels(polygons: impl IntoIterator<Item = Vec<V2>>, angle: f64) -> Self {
+        let polygons: Vec<Vec<_>> = polygons.into_iter().map(|vertices| {
+            vertices.into_iter().map(|[x, y]| rotate([pxmi(x), pxmi(y)], angle)).collect()
+        }).collect();
+
+        let mut lower = [f64::INFINITY; 2];
+        let mut upper = [f64::NEG_INFINITY; 2];
+        for &[x, y] in polygons.iter().flatten() {
+            lower = [lower[0].min(x), lower[1].min(y)];
+            upper = [upper[0].max(x), upper[1].max(y)];
+        }
+        Self { polygons, bounds: Aabb { lower, upper } }
+    }
+}
+
+#[derive(Debug)]
+enum Shape {
     Circle { radius: f64 },
     /// Infinite plane through the body position, normal (0, 1) rotated by the body angle.
     Plane,
+    Convex(Arc<ConvexFixtures>),
 }
 
 impl Shape {
@@ -81,6 +129,7 @@ impl Shape {
         match self {
             Shape::Circle { .. } => 1,
             Shape::Plane => 4,
+            Shape::Convex(_) => 8,
         }
     }
 }
@@ -94,7 +143,7 @@ pub struct Body {
     mass: f64,
     inv_mass: f64,
     pub damping: f64,
-    pub shape: Shape,
+    shape: Shape,
     /// Whether this body belongs to a Phaser sprite; only pairs of two such
     /// bodies go through the postBroadphase filter (World.postBroadphaseHandler).
     pub sprite: bool,
@@ -125,6 +174,36 @@ impl Body {
     /// A sprite's dynamic circle body (`physics.p2.enable` + `setCircle`, fixedRotation).
     pub fn dynamic_circle(position_px: (f64, f64), radius_px: f64, mass: f64) -> Self {
         Self::new(BodyType::Dynamic, position_px, 0.0, mass, Shape::Circle { radius: -pxmi(radius_px) }, true)
+    }
+
+    pub fn kinematic_convex(position_px: (f64, f64), fixtures: Arc<ConvexFixtures>) -> Self {
+        Self::new(BodyType::Kinematic, position_px, 0.0, 0.0, Shape::Convex(fixtures), true)
+    }
+
+    pub fn kinematic_box(position_px: (f64, f64), width_px: f64, height_px: f64, angle: f64) -> Self {
+        let (w, h) = (width_px / 2.0, height_px / 2.0);
+        // p2.Box vertex order, expressed in screen coordinates.
+        let fixtures = ConvexFixtures::from_pixels([vec![[w, h], [-w, h], [-w, -h], [w, -h]]], angle);
+        Self::kinematic_convex(position_px, Arc::new(fixtures))
+    }
+
+    fn bounds(&self) -> Aabb {
+        let local = match &self.shape {
+            Shape::Circle { radius } => Aabb { lower: [-radius; 2], upper: [*radius; 2] },
+            Shape::Convex(fixtures) => fixtures.bounds,
+            Shape::Plane => {
+                // p2.Plane.computeAABB uses the signed angle remainder.
+                let mut lower = [f64::NEG_INFINITY; 2];
+                let mut upper = [f64::INFINITY; 2];
+                match self.angle {
+                    0.0 => upper[1] = 0.0,
+                    std::f64::consts::FRAC_PI_2 => lower[0] = 0.0,
+                    _ => {}
+                }
+                Aabb { lower, upper }
+            }
+        };
+        local.translated(self.position)
     }
 
     /// A world bound plane (World.setBounds).
@@ -195,6 +274,7 @@ impl Equation {
 pub struct World {
     pub bodies: Vec<Body>,
     pub contacts: Vec<Contact>,
+    axis_list: Vec<(BodyId, Aabb)>,
 }
 
 impl World {
@@ -203,7 +283,7 @@ impl World {
     /// when the P2 system starts).
     pub fn with_bounds(x: f64, y: f64, width: f64, height: f64) -> Self {
         use std::f64::consts::{FRAC_PI_2, PI};
-        let mut world = Self { bodies: Vec::new(), contacts: Vec::new() };
+        let mut world = Self { bodies: Vec::new(), contacts: Vec::new(), axis_list: Vec::new() };
         world.add(Body::plane((x, y), FRAC_PI_2));
         world.add(Body::plane((x + width, y), -FRAC_PI_2));
         world.add(Body::plane((x, y), -PI));
@@ -212,8 +292,10 @@ impl World {
     }
 
     pub fn add(&mut self, body: Body) -> BodyId {
+        let id = self.bodies.len();
+        self.axis_list.push((id, body.bounds()));
         self.bodies.push(body);
-        self.bodies.len() - 1
+        id
     }
 
     /// World.internalStep. `filter` is Phaser's postBroadphase callback
@@ -228,24 +310,29 @@ impl World {
 
         // Broadphase + postBroadphase filter + narrowphase.
         self.contacts.clear();
-        for i in 0..self.bodies.len() {
-            for j in i + 1..self.bodies.len() {
+        for (id, bounds) in &mut self.axis_list {
+            *bounds = self.bodies[*id].bounds();
+        }
+        // SAPBroadphase sweeps along x and keeps the previous order for ties.
+        self.axis_list.sort_by(|(_, a), (_, b)| a.lower[0].total_cmp(&b.lower[0]));
+        for (index, &(i, a)) in self.axis_list.iter().enumerate() {
+            for &(j, b) in &self.axis_list[index + 1..] {
+                if b.lower[0] > a.upper[0] {
+                    break;
+                }
                 let (bi, bj) = (&self.bodies[i], &self.bodies[j]);
-                // Broadphase.canCollide: at least one dynamic body.
                 if bi.kind != BodyType::Dynamic && bj.kind != BodyType::Dynamic {
                     continue;
                 }
-                if !self.bounds_overlap(i, j) {
+                if a.lower[1] > b.upper[1] || b.lower[1] > a.upper[1] {
                     continue;
                 }
                 if bi.sprite && bj.sprite && !filter(i, j) {
                     continue;
                 }
-                // runNarrowphase: the shape with the lower type id goes first.
+                // runNarrowphase puts the shape with the lower type id first.
                 let (first, second) = if bi.shape.type_id() < bj.shape.type_id() { (i, j) } else { (j, i) };
-                if let Some(contact) = self.narrowphase(first, second) {
-                    self.contacts.push(contact);
-                }
+                Self::narrowphase(&self.bodies, &mut self.contacts, first, second);
             }
         }
 
@@ -305,41 +392,39 @@ impl World {
         }
     }
 
-    /// Broadphase AABB test. Planes count as overlapping everything; the
-    /// narrowphase decides.
-    fn bounds_overlap(&self, i: BodyId, j: BodyId) -> bool {
-        let aabb = |b: &Body| match b.shape {
-            Shape::Circle { radius } => Some((sub(b.position, [radius; 2]), add(b.position, [radius; 2]))),
-            Shape::Plane => None,
-        };
-        match (aabb(&self.bodies[i]), aabb(&self.bodies[j])) {
-            (Some((lo_i, hi_i)), Some((lo_j, hi_j))) => {
-                lo_i[0] <= hi_j[0] && lo_j[0] <= hi_i[0] && lo_i[1] <= hi_j[1] && lo_j[1] <= hi_i[1]
-            }
-            _ => true,
-        }
-    }
-
-    fn narrowphase(&self, first: BodyId, second: BodyId) -> Option<Contact> {
-        let (bi, bj) = (&self.bodies[first], &self.bodies[second]);
-        match (bi.shape, bj.shape) {
+    fn narrowphase(bodies: &[Body], contacts: &mut Vec<Contact>, first: BodyId, second: BodyId) {
+        let (bi, bj) = (&bodies[first], &bodies[second]);
+        match (&bi.shape, &bj.shape) {
             (Shape::Circle { radius }, Shape::Plane) => {
                 // Narrowphase.circlePlane: contact body A is the plane.
                 let normal = rotate([0.0, 1.0], bj.angle);
                 let plane_to_circle = sub(bi.position, bj.position);
                 let distance = dot(normal, plane_to_circle);
-                if distance > radius {
-                    return None;
+                if distance <= *radius {
+                    contacts.push(Contact {
+                        body_a: second,
+                        body_b: first,
+                        normal_a: normal,
+                        point_a: sub(plane_to_circle, scale(normal, distance)),
+                        point_b: scale(normal, -radius),
+                    });
                 }
-                Some(Contact {
-                    body_a: second,
-                    body_b: first,
-                    normal_a: normal,
-                    point_a: sub(plane_to_circle, scale(normal, distance)),
-                    point_b: scale(normal, -radius),
-                })
             }
-            _ => None,
+            (Shape::Circle { radius }, Shape::Convex(fixtures)) => {
+                let center = sub(bi.position, bj.position);
+                for vertices in &fixtures.polygons {
+                    if let Some((normal, point)) = circle_convex(center, *radius, vertices) {
+                        contacts.push(Contact {
+                            body_a: first,
+                            body_b: second,
+                            normal_a: normal,
+                            point_a: scale(normal, *radius),
+                            point_b: point,
+                        });
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -401,6 +486,99 @@ impl World {
         }
         for body in &mut self.bodies {
             body.velocity = add(body.velocity, body.vlambda);
+        }
+    }
+}
+
+
+// p2.circleConvex, also used for boxes. Work in the convex body's frame
+// with its vertices already rotated. p2 chooses the closest valid edge
+// candidate, or the first vertex inside the circle when no edge qualifies.
+fn circle_convex(center: V2, radius: f64, vertices: &[V2]) -> Option<(V2, V2)> {
+    let edges = || vertices.iter().zip(vertices.iter().cycle().skip(1));
+    let mut closest = None;
+    let mut min_distance = f64::INFINITY;
+    for (&start, &end) in edges() {
+        let outward = rotate90cw(unit(sub(end, start)));
+        let candidate = sub(center, scale(outward, radius));
+        // pointInConvex excludes the boundary. All fixtures wind CCW.
+        if edges().all(|(&a, &b)| cross(sub(a, candidate), sub(b, candidate)) > 0.0) {
+            let distance = dot(sub(start, candidate), outward).abs();
+            if distance < min_distance {
+                min_distance = distance;
+                closest = Some((unit(sub(candidate, center)), add(candidate, scale(outward, distance))));
+            }
+        }
+    }
+    closest.or_else(|| {
+        vertices.iter().find_map(|&vertex| {
+            let delta = sub(vertex, center);
+            (dot(delta, delta) < radius * radius).then(|| (unit(delta), vertex))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solid_contacts_match_bundled_p2() {
+        let json: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../static/assets/objects/rock-physics.json"
+        )).unwrap();
+        let rock_fixtures = json["rock"].as_array().unwrap().iter().map(|fixture| {
+            fixture["shape"].as_array().unwrap().chunks_exact(2).map(|xy| {
+                [xy[0].as_f64().unwrap() - 228.0, xy[1].as_f64().unwrap() - 234.5]
+            }).collect()
+        });
+        let rock = Body::kinematic_convex(
+            (815.0, 1030.0),
+            Arc::new(ConvexFixtures::from_pixels(rock_fixtures, 0.0)),
+        );
+
+        // Reference points from the actual p2.js 0.7.0 bundled by Phaser 2.6.2.
+        // Each row is (zero-based step, x, y, vx, vy, solid contact count).
+        let cases = [
+            ("platform", (530.0, 600.0), Body::kinematic_box((620.0, 880.0), 500.0, 40.0, 0.0), [
+                (29, [530.0, 771.3570, 0.0, -25.8153], 1),
+                (49, [530.0, 770.1052, 0.0, -0.0710], 1),
+                (89, [530.0, 770.1019, 0.0, -0.0019], 1),
+            ]),
+            ("slope", (530.0, 600.0), Body::kinematic_box((620.0, 880.0), 500.0, 40.0, -20.0_f64.to_radians()), [
+                (29, [520.8356, 802.1110, -282.9131, 47.5952], 1),
+                (59, [381.8414, 849.7318, -286.1616, 104.1444], 1),
+                (89, [238.7544, 993.8200, -263.0864, -71.5467], 0),
+            ]),
+            ("rock", (542.0, 990.0), rock, [
+                (19, [374.8045, 990.1721, -373.8215, -0.1337], 1),
+                (59, [127.9310, 990.1738, -369.9996, -0.0949], 1),
+                (89, [95.5961, 990.1617, -0.0023, -0.0075], 1),
+            ]),
+        ];
+
+        for (name, start, body, samples) in cases {
+            let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+            let player = world.add(Body::dynamic_circle(start, 90.0, 1.0));
+            let solid = world.add(body);
+            for step in 0..90 {
+                if name == "rock" {
+                    world.bodies[player].set_velocity_x_px(0.0);
+                    world.bodies[solid].set_velocity_x_px(if step < 65 { -370.0 } else { 0.0 });
+                }
+                world.step(1.0 / 60.0, &mut |_, _| true);
+                if let Some((_, expected, contact_count)) = samples.iter().find(|row| row.0 == step) {
+                    let (x, y) = world.bodies[player].position_px();
+                    let (vx, vy) = world.bodies[player].velocity_px();
+                    let actual = [x, y, vx, vy];
+                    for (field, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+                        assert!((actual - expected).abs() < 0.1,
+                            "{name} step {step}, field {field}: expected {expected}, got {actual}");
+                    }
+                    assert_eq!(world.contacts.iter().filter(|c| c.body_a == solid || c.body_b == solid).count(),
+                        *contact_count, "{name} step {step}");
+                }
+            }
         }
     }
 }
