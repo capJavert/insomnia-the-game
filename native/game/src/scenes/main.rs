@@ -13,6 +13,7 @@ use crate::engine::text::TextStyle;
 use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{self, Level};
+use crate::objects::player::Player;
 use crate::objects::weather::Weather;
 
 /// Mixer channels reserved for the two background loops (see main.rs), so
@@ -22,6 +23,10 @@ pub const WIND_CHANNEL: Channel = Channel(1);
 const WIND_VOLUME: f32 = 0.2;
 
 const START_HEALTH: u32 = 4;
+// Main.create spawns the player at (150, height - 95); P2 then lets her settle
+// on the world bound at y = 1000.1 (measured in Chrome). Until phase 2 adds
+// physics she is placed there directly.
+const PLAYER_START: (f32, f32) = (150.0, 1000.1);
 const INTRO_SECONDS: f32 = 4.0;
 const INTRO_TEXT_FADE: f32 = 0.5;
 const INTRO_BACKGROUND_FADE: f32 = 2.0;
@@ -68,6 +73,7 @@ pub struct Main {
     health: u32,
     orb_count: u32,
     progress: i64,
+    player: Player,
     weather: Weather,
     mid_tile_x: f32,
     bottom_tile_x: f32,
@@ -96,6 +102,7 @@ impl Main {
             health: START_HEALTH,
             orb_count: 0,
             progress: 0,
+            player: Player::new(PLAYER_START.0, PLAYER_START.1),
             weather: Weather::new(engine, level.fog)?,
             mid_tile_x: 0.0,
             bottom_tile_x: 0.0,
@@ -159,6 +166,13 @@ impl Scene for Main {
                 self.intro = None;
             }
         }
+
+        // game.ready is set when the intro starts fading; until then update()
+        // returns before the player is updated, so she shows her first atlas
+        // frame and doesn't animate.
+        if self.intro_fading {
+            self.player.update(dt);
+        }
         Ok(None)
     }
 
@@ -168,7 +182,7 @@ impl Scene for Main {
         let mid_key = format!("background-mid-lvl{}", self.level_id);
         let mid_height = engine.assets.texture(&mid_key).query().height;
         engine.draw_tiled(&mid_key, Rect::new(0, (GAME_HEIGHT - mid_height) as i32, GAME_WIDTH, mid_height), self.mid_tile_x)?;
-        // (player goes here)
+        self.player.render(engine)?;
         let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
         engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
         // (level objects go here)

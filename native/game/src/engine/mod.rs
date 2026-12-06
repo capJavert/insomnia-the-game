@@ -6,6 +6,7 @@ pub mod debug;
 pub mod input;
 pub mod rng;
 pub mod save;
+pub mod sprite;
 pub mod text;
 pub mod tween;
 
@@ -85,6 +86,15 @@ impl Engine {
         let query = texture.query();
         let (width, height) = (query.width as f32 * scale, query.height as f32 * scale);
         self.canvas.copy_f(texture, None, FRect::new(x - width * anchor_x, y - height * anchor_y, width, height))
+    }
+
+    /// Draws one spritesheet or atlas frame like a Phaser sprite: anchor
+    /// (0..1 of the frame size) at (x, y).
+    pub fn draw_frame(&mut self, key: &str, frame: &sprite::FrameId, (x, y): (f32, f32), (anchor_x, anchor_y): (f32, f32)) -> Result<(), String> {
+        let src = self.assets.frame(key, frame);
+        let (width, height) = (src.width() as f32, src.height() as f32);
+        let texture = self.assets.texture(key);
+        self.canvas.copy_f(texture, src, FRect::new(x - width * anchor_x, y - height * anchor_y, width, height))
     }
 
     /// Restricts drawing to the game area. The viewport alone doesn't clip on
