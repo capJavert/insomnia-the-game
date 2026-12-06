@@ -270,6 +270,7 @@ impl Body {
 /// `narrowphase.contactEquations` (game code reads it between steps).
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
+    friction_group: usize,
     pub body_a: BodyId,
     pub body_b: BodyId,
     /// Contact normal, pointing out of body A.
@@ -385,7 +386,13 @@ impl World {
                 let (bi, bj) = (&self.bodies[i], &self.bodies[j]);
                 // runNarrowphase puts the shape with the lower type id first.
                 let (first, second) = if bi.shape.type_id() < bj.shape.type_id() { (i, j) } else { (j, i) };
+                let start = self.contacts.len();
                 Self::narrowphase(&self.bodies, &mut self.contacts, first, second);
+                for index in start..self.contacts.len() {
+                    if self.contacts[index].friction_group == usize::MAX {
+                        self.contacts[index].friction_group = index;
+                    }
+                }
             }
         }
 
@@ -408,10 +415,7 @@ impl World {
             });
         }
         for (index, contact) in self.contacts.iter().enumerate() {
-            // p2 reduces multiple convex-plane contacts to one friction row.
-            if matches!(self.bodies[contact.body_a].shape, Shape::Plane)
-                && matches!(self.bodies[contact.body_b].shape, Shape::Convex(_))
-                && self.contacts[..index].iter().any(|c| c.body_a == contact.body_a && c.body_b == contact.body_b) {
+            if self.contacts[..index].iter().any(|c| c.friction_group == contact.friction_group) {
                 continue;
             }
             let (a, b, epsilon) = Equation::spook(FRICTION_STIFFNESS, FRICTION_RELAXATION, h);
@@ -430,7 +434,7 @@ impl World {
                 kind: EquationKind::Friction,
                 body_a: contact.body_a,
                 body_b: contact.body_b,
-                dir: rotate90cw(contact.normal_a),
+                dir: rotate90cw(self.friction_frame(index).0),
                 contact: index,
                 min_force: -slip_force,
                 max_force: slip_force,
@@ -462,6 +466,7 @@ impl World {
                 let distance = dot(normal, plane_to_circle);
                 if distance <= *radius {
                     contacts.push(Contact {
+                    friction_group: usize::MAX,
                         body_a: second,
                         body_b: first,
                         normal_a: normal,
@@ -473,17 +478,20 @@ impl World {
             (Shape::Plane, Shape::Convex(fixtures)) => {
                 let normal = rotate([0.0, 1.0], bi.angle);
                 for vertices in &fixtures.polygons {
+                    let start = contacts.len();
                     for &vertex in vertices {
                         let point = rotate(vertex, bj.angle);
                         let relative = sub(add(bj.position, point), bi.position);
                         let distance = dot(relative, normal);
                         if distance <= 0.0 {
                             contacts.push(Contact {
+                    friction_group: usize::MAX,
                                 body_a: first, body_b: second, normal_a: normal,
                                 point_a: sub(relative, scale(normal, distance)), point_b: point,
                             });
                         }
                     }
+                    for contact in &mut contacts[start..] { contact.friction_group = start; }
                 }
             }
             (Shape::Circle { radius }, Shape::Convex(fixtures)) => {
@@ -496,6 +504,7 @@ impl World {
                     } else { vertices };
                     if let Some((normal, point)) = circle_convex(center, *radius, vertices) {
                         contacts.push(Contact {
+                    friction_group: usize::MAX,
                             body_a: first,
                             body_b: second,
                             normal_a: normal,
@@ -510,12 +519,35 @@ impl World {
                     let vertices_a: Vec<_> = polygon_a.iter().map(|&v| add(bi.position, rotate(v, bi.angle))).collect();
                     for polygon_b in &b.polygons {
                         let vertices_b: Vec<_> = polygon_b.iter().map(|&v| add(bj.position, rotate(v, bj.angle))).collect();
+                        let start = contacts.len();
                         convex_contacts(first, second, bi.position, bj.position, &vertices_a, &vertices_b, contacts);
+                        for contact in &mut contacts[start..] { contact.friction_group = start; }
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// p2.createFrictionFromAverage, oriented to the first contact's body pair.
+    fn friction_frame(&self, index: usize) -> (V2, V2, V2) {
+        let first = &self.contacts[index];
+        let (mut normal, mut point_a, mut point_b) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+        let mut count = 0.0;
+        for contact in &self.contacts {
+            if contact.friction_group != first.friction_group { continue; }
+            if contact.body_a == first.body_a {
+                normal = add(normal, contact.normal_a);
+                point_a = add(point_a, contact.point_a);
+                point_b = add(point_b, contact.point_b);
+            } else {
+                normal = sub(normal, contact.normal_a);
+                point_a = add(point_a, contact.point_b);
+                point_b = add(point_b, contact.point_a);
+            }
+            count += 1.0;
+        }
+        (unit(normal), scale(point_a, 1.0 / count), scale(point_b, 1.0 / count))
     }
 
     /// GSSolver.solve with frictionIterations = 0.
@@ -531,23 +563,12 @@ impl World {
         let inv_inertia = |body: &Body| if body.kind == BodyType::Dynamic { body.inv_inertia } else { 0.0 };
         let angular_g: Vec<_> = equations.iter().map(|e| {
             let contact = &self.contacts[e.contact];
-            let (mut point_a, mut point_b) = (contact.point_a, contact.point_b);
-            if e.kind == EquationKind::Friction
-                && matches!(self.bodies[e.body_a].shape, Shape::Plane)
-                && matches!(self.bodies[e.body_b].shape, Shape::Convex(_)) {
-                let mut count = 0.0;
-                point_a = [0.0; 2];
-                point_b = [0.0; 2];
-                for c in &self.contacts {
-                    if c.body_a == e.body_a && c.body_b == e.body_b {
-                        point_a = add(point_a, c.point_a);
-                        point_b = add(point_b, c.point_b);
-                        count += 1.0;
-                    }
-                }
-                point_a = scale(point_a, 1.0 / count);
-                point_b = scale(point_b, 1.0 / count);
-            }
+            let (point_a, point_b) = if e.kind == EquationKind::Friction {
+                let (_, a, b) = self.friction_frame(e.contact);
+                (a, b)
+            } else {
+                (contact.point_a, contact.point_b)
+            };
             (-cross(point_a, e.dir), cross(point_b, e.dir))
         }).collect();
         let mut rhs = Vec::with_capacity(equations.len());
@@ -641,6 +662,25 @@ fn circle_convex(center: V2, radius: f64, vertices: &[V2]) -> Option<(V2, V2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap_platform_friction_matches_floor_friction() {
+        let run = |platform: bool| {
+            let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+            let floor = if platform { 560.0 } else { 1080.0 };
+            if platform { world.add(Body::kinematic_box((500.0, 580.0), 500.0, 40.0, 0.0)); }
+            let mut trap = Body::trap((500.0, floor - 20.4), 222.0, 41.0);
+            trap.set_trap_dynamic(true);
+            trap.set_velocity_x_px(400.0);
+            let id = world.add(trap);
+            world.step(1.0 / 60.0, &mut |_, _| true);
+            assert_eq!(world.contacts.len(), 2);
+            world.bodies[id].velocity_px().0
+        };
+        let (floor, platform) = (run(false), run(true));
+        assert!((floor - platform).abs() < 0.001, "floor {floor}, platform {platform}");
+        assert!((platform - (400.0 * 0.9_f64.powf(1.0 / 60.0) - 9.0)).abs() < 0.01);
+    }
 
     #[test]
     fn solid_contacts_match_bundled_p2() {
@@ -755,6 +795,7 @@ fn convex_contacts(a: BodyId, b: BodyId, pos_a: V2, pos_b: V2, vertices_a: &[V2]
                 let normal = edge_normal(va, edge_a);
                 let depth = dot(normal, sub(point, va[edge_a]));
                 contacts.push(Contact {
+                    friction_group: usize::MAX,
                     body_a: a, body_b: b, normal_a: normal,
                     point_a: sub(sub(point, scale(normal, depth)), pos_a),
                     point_b: sub(point, pos_b),

@@ -2,7 +2,6 @@
 name = "insomnia-spike"
 version = "0.1.0"
 edition.workspace = true
-license.workspace = true
 authors.workspace = true
 description = "Phase 0: verify rendering, audio, text and input on PS Vita"
 
@@ -13,4 +12,4 @@ sdl2 = { workspace = true }
 title_id = "INSMAB000"
 title_name = "Insomnia Spike"
 # Staged by build.rs from ../../static/assets and ../assets
-assets = "../target/spike-assets"
+assets = "../target/spike-assets-vita"

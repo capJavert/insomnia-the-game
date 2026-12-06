@@ -13,11 +13,19 @@ const FILES: &[(&str, &str)] = &[
     ("../../static/assets/sounds/background-rain.mp3", "sounds/background-rain.mp3"),
     ("../../static/assets/sounds/orb-collect.mp3", "sounds/orb-collect.mp3"),
     ("../assets/fonts/IMFePIrm28P.ttf", "fonts/IMFePIrm28P.ttf"),
+    ("../assets/fonts/OFL.txt", "fonts/OFL.txt"),
 ];
 
 fn main() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = manifest.join("../target/spike-assets");
+    let vita = std::env::var("TARGET").unwrap().contains("vita");
+    let out = manifest.join(if vita { "../target/spike-assets-vita" } else { "../target/spike-assets" });
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let lock = fs::File::create(out.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    if out.exists() {
+        fs::remove_dir_all(&out).unwrap();
+    }
 
     for (src, dst) in FILES {
         let src = manifest.join(src);

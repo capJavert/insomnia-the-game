@@ -150,7 +150,7 @@ and up to one life. Circle–circle physics remains for later slices.
 - Trap/ground-fiend AABB overlap disables the hand's shape and fades its low
   attack pose over half a second. The trap remains usable.
 - Dynamic boxes add angular contact terms, rotated bounds, convex–plane and
-  convex–convex contacts. Plane contacts share one averaged friction row.
+  convex–convex contacts. Each contact manifold shares one averaged friction row.
 - Live web settling check at step 120: trap center y=1059.6007538 px.
   Tests also cover landing on a platform and moving a trap into a hand.
 

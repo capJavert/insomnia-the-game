@@ -138,7 +138,14 @@ fn write_logo_image(logo: &Path, target: &Path, (size_w, size_h, margin): (u32, 
 
 fn main() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = manifest.join("../target/game-assets");
+    let vita = std::env::var("TARGET").unwrap().contains("vita");
+    let out = manifest.join(if vita { "../target/game-assets-vita" } else { "../target/game-assets" });
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let lock = File::create(out.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    if out.exists() {
+        fs::remove_dir_all(&out).unwrap();
+    }
 
     for src in SOURCES {
         let src = manifest.join(src);

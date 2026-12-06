@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use sdl2::controller::{Button, GameController};
-use sdl2::event::Event;
+use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
 use sdl2::GameControllerSubsystem;
@@ -58,6 +58,7 @@ pub struct Input {
     open: Vec<GameController>,
     held: HashSet<Action>,
     pressed: HashSet<Action>,
+    scripted: HashSet<Action>,
     /// Taps / clicks pending the next update, in game coordinates.
     pub taps: Vec<(i32, i32)>,
     /// Last mouse position in game coordinates, for menu hover on desktop.
@@ -72,6 +73,7 @@ impl Input {
             open: Vec::new(),
             held: HashSet::new(),
             pressed: HashSet::new(),
+            scripted: HashSet::new(),
             taps: Vec::new(),
             pointer: None,
         }
@@ -79,11 +81,12 @@ impl Input {
 
     pub fn finish_update(&mut self) {
         self.pressed.clear();
+        self.scripted.clear();
         self.taps.clear();
     }
 
     pub fn held(&self, action: Action) -> bool {
-        self.held.contains(&action)
+        self.held.contains(&action) || self.scripted.contains(&action)
     }
 
     pub fn pressed(&self, action: Action) -> bool {
@@ -93,6 +96,15 @@ impl Input {
     /// A one-update press from a --input script (not held).
     pub fn inject(&mut self, action: Action) {
         self.pressed.insert(action);
+        self.scripted.insert(action);
+    }
+
+    fn clear_held(&mut self) {
+        self.held.clear();
+        self.pressed.clear();
+        self.scripted.clear();
+        self.taps.clear();
+        self.pointer = None;
     }
 
     fn press(&mut self, actions: &[Action]) {
@@ -116,6 +128,11 @@ impl Input {
                 if let Ok(controller) = self.controllers.open(which) {
                     self.open.push(controller);
                 }
+            }
+            Event::Window { win_event: WindowEvent::FocusLost, .. } => self.clear_held(),
+            Event::ControllerDeviceRemoved { which, .. } => {
+                self.open.retain(|controller| controller.instance_id() != which);
+                self.clear_held();
             }
             Event::KeyDown { keycode: Some(key), repeat: false, .. } => self.press(key_actions(key)),
             Event::KeyUp { keycode: Some(key), .. } => self.release(key_actions(key)),

@@ -5,6 +5,9 @@
 // (ux0:data/pucko/insomnia/ on Vita).
 
 use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
 
 use crate::LAST_LEVEL;
@@ -52,7 +55,9 @@ impl Save {
             }
         }
         // Losing a save write shouldn't crash the game, as with localStorage quota errors.
-        let _ = fs::write(path, contents);
+        if let Err(error) = atomic_write(path, contents.as_bytes()) {
+            eprintln!("Could not save game progress: {error}");
+        }
     }
 
     /// Highest unlocked level, or None if never set (LevelSelect then sets 1).
@@ -77,5 +82,47 @@ impl Save {
             *slot = Some(progress);
             self.write();
         }
+    }
+}
+
+
+fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}.{}.tmp", std::process::id(), id));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = (|| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_save_publication_keeps_previous_data() {
+        let root = std::env::temp_dir().join(format!("insomnia-save-test-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("save.txt");
+        atomic_write(&path, b"progress=2").unwrap();
+        atomic_write(&path, b"progress=3").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"progress=3");
+        let blocked = root.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("existing"), b"keep").unwrap();
+        assert!(atomic_write(&blocked, b"replacement").is_err());
+        assert_eq!(fs::read(blocked.join("existing")).unwrap(), b"keep");
+        assert_eq!(fs::read(&path).unwrap(), b"progress=3");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
     }
 }

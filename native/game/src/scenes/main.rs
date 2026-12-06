@@ -351,6 +351,24 @@ mod tests {
         let canvas = window.into_canvas().software().build().map_err(|e| e.to_string())?;
         let input = Input::new(sdl.game_controller()?, Screen::fit((960, 544)));
         let mut engine = Engine::new(canvas, input)?;
+        engine.input.inject(Action::Right);
+        assert!(engine.input.held(Action::Right));
+        assert!(engine.input.pressed(Action::Right));
+        engine.input.finish_update();
+        assert!(!engine.input.held(Action::Right));
+        let down = sdl2::event::Event::KeyDown {
+            timestamp: 0, window_id: 0, keycode: Some(sdl2::keyboard::Keycode::Right),
+            scancode: None, keymod: sdl2::keyboard::Mod::NOMOD, repeat: false,
+        };
+        engine.input.handle(&down);
+        assert!(engine.input.held(Action::Right));
+        engine.input.handle(&sdl2::event::Event::Window {
+            timestamp: 0, window_id: 0, win_event: sdl2::event::WindowEvent::FocusLost,
+        });
+        assert!(!engine.input.held(Action::Right));
+        engine.input.handle(&down);
+        engine.input.handle(&sdl2::event::Event::ControllerDeviceRemoved { timestamp: 0, which: 123 });
+        assert!(!engine.input.held(Action::Right));
         let mut preload = super::super::preload(SceneId::Main(1));
         while preload.update(&mut engine, crate::FIXED_STEP as f32)?.is_none() {}
         for exit in [Exit::Menu, Exit::Restart, Exit::Complete] {
