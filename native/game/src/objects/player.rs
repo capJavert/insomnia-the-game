@@ -1,5 +1,7 @@
 // objects/Player.js: the girl's body, movement, animations and stun recovery.
 
+use std::collections::VecDeque;
+
 use crate::engine::sprite::{frame_names, Animations, FrameId};
 use crate::engine::Engine;
 use crate::physics::{Body, BodyId, World};
@@ -40,6 +42,7 @@ pub struct Level {
 
 pub struct Player {
     pub body: BodyId,
+    pub drag: Option<BodyId>,
     animations: Animations,
     /// body.offset.y: the sprite is drawn this far below the body.
     offset_y: f64,
@@ -47,6 +50,10 @@ pub struct Player {
     stunned: bool,
     checkpoint_reached: bool,
     pond_boost: bool,
+    boost_clock: f64,
+    boost_deadlines: VecDeque<f64>,
+    damage_bounce: bool,
+    damage_taken: bool,
     /// Movement divisor: 0.9 on the ground, 1.1 in the air, 0.4 pond boost.
     modifier: f64,
     /// World scroll speed set while the player pushes past a screen edge.
@@ -66,12 +73,17 @@ impl Player {
         animations.add("falling", frame_names("girl-falling", 1, 2), FPS, true);
         Self {
             body,
+            drag: None,
             animations,
             offset_y: BODY_OFFSET,
             jumping: false,
             stunned: false,
             checkpoint_reached: false,
             pond_boost: false,
+            boost_clock: 0.0,
+            boost_deadlines: VecDeque::new(),
+            damage_bounce: false,
+            damage_taken: false,
             modifier: 1.0,
             speed: 0.0,
         }
@@ -95,12 +107,11 @@ impl Player {
     pub fn update(&mut self, world: &mut World, keys: Controls, level: &mut Level) -> bool {
         let mut landed = false;
         let can_jump = self.can_jump(world);
-        if can_jump {
-            self.pond_boost = false;
-        }
-
         if self.pond_boost {
             self.modifier = 0.4;
+            // Player.js schedules this on every boosted update. Earlier
+            // deadlines can therefore end a later boost, even after landing.
+            self.boost_deadlines.push_back(self.boost_clock + 4.0);
         } else if !can_jump {
             self.modifier = 1.1;
         } else {
@@ -111,22 +122,26 @@ impl Player {
             }
         }
 
-        world.bodies[self.body].set_velocity_x_px(0.0);
-        self.speed = 0.0;
         if self.stunned {
-            if self.checkpoint_reached || (level.checkpoint == 0 && level.progress <= 0) {
+            if self.checkpoint_reached {
                 self.stunned = false;
                 self.checkpoint_reached = false;
+                self.damage_bounce = false;
             } else {
                 self.speed = STUN_REWIND_SPEED;
                 level.mid_tile_x += 15.0 / self.modifier;
-                level.progress = (level.progress - 3).max(0);
-                return false;
+                level.progress -= 3;
             }
+        } else {
+            world.bodies[self.body].set_velocity_x_px(0.0);
+            self.speed = 0.0;
         }
 
         let x = world.bodies[self.body].position_px().0;
-        if keys.left {
+        if self.damage_bounce && !self.stunned {
+            self.stunned = true;
+            self.damage_taken = true;
+        } else if keys.left && !self.stunned {
             if x > LEFT_LIMIT {
                 world.bodies[self.body].set_velocity_x_px(-SPEED / self.modifier);
             } else if level.progress > level.checkpoint {
@@ -137,7 +152,7 @@ impl Player {
             if can_jump {
                 self.animations.play(if level.progress > 0 || x > LEFT_LIMIT { "left" } else { "idle" });
             }
-        } else if keys.right {
+        } else if keys.right && !self.stunned {
             if RIGHT_LIMIT > x {
                 world.bodies[self.body].set_velocity_x_px(SPEED / self.modifier);
             } else {
@@ -152,7 +167,7 @@ impl Player {
             self.animations.play("idle");
         }
 
-        if keys.up && can_jump {
+        if keys.up && can_jump && !self.stunned {
             self.animations.play("jump");
             self.jumping = true;
             world.bodies[self.body].set_velocity_y_px(-JUMP_SPEED);
@@ -171,7 +186,37 @@ impl Player {
             }
             self.offset_y = BODY_OFFSET;
         }
+        // The movement/jump/falling checks call checkIfCanJump, whose
+        // ground-contact side effect clears pondBoost in the web build.
+        if can_jump {
+            self.pond_boost = false;
+        }
         landed
+    }
+
+    pub fn queue_damage(&mut self) {
+        self.damage_bounce = true;
+    }
+
+    pub fn can_take_hit(&self) -> bool {
+        !self.damage_bounce && !self.stunned
+    }
+
+    pub fn take_damage(&mut self) -> bool {
+        std::mem::take(&mut self.damage_taken)
+    }
+
+    pub fn advance_timers(&mut self, dt: f32) {
+        self.boost_clock += f64::from(dt);
+        while self.boost_deadlines.front().is_some_and(|&deadline| deadline <= self.boost_clock) {
+            self.boost_deadlines.pop_front();
+            self.pond_boost = false;
+        }
+    }
+
+    /// Player.touchingDown checks the sprite height, rather than contacts.
+    pub fn at_floor(&self, world: &World) -> bool {
+        self.sprite_position(world).1 > 1000.0
     }
 
     pub fn pond_boost(&mut self, body: &mut Body) {
@@ -185,10 +230,10 @@ impl Player {
         self.jumping
     }
 
-    pub fn stun(&mut self, world: &mut World) {
+    #[cfg(test)]
+    pub fn stun(&mut self, _world: &mut World) {
         self.stunned = true;
-        self.speed = 0.0;
-        world.bodies[self.body].set_velocity_x_px(0.0);
+        self.damage_bounce = true;
     }
 
     pub fn reach_checkpoint(&mut self) {
@@ -383,4 +428,59 @@ mod tests {
         }
         eprintln!("largest difference from web: position {worst_position:.4} px, velocity {worst_velocity:.4} px/s");
     }
+    #[test]
+    fn boost_timeout_and_older_deadlines_match_web_timers() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut player = Player::new(&mut world, 400.0, 700.0);
+        let mut level = Level { progress: 0, checkpoint: 0, mid_tile_x: 0.0 };
+        let keys = Controls { right: true, ..Default::default() };
+        player.pond_boost(&mut world.bodies[player.body]);
+        player.update(&mut world, keys, &mut level);
+        player.advance_timers(3.0);
+        assert!(player.pond_boost);
+        player.update(&mut world, keys, &mut level);
+        assert_eq!(world.bodies[player.body].velocity_px().0, 1000.0);
+        player.advance_timers(1.0);
+        assert!(!player.pond_boost);
+        player.update(&mut world, keys, &mut level);
+        assert!((world.bodies[player.body].velocity_px().0 - 400.0 / 1.1).abs() < 0.001);
+
+        // A timer scheduled on the third second still fires at second seven,
+        // even if the player starts a fresh boost shortly before that.
+        player.advance_timers(2.0);
+        player.pond_boost(&mut world.bodies[player.body]);
+        player.update(&mut world, keys, &mut level);
+        player.advance_timers(1.0);
+        assert!(!player.pond_boost);
+    }
+
+    #[test]
+    fn stun_retains_motion_and_rewinds_until_checkpoint_even_below_zero() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut player = Player::new(&mut world, 545.0, 700.0);
+        let mut level = Level { progress: 1, checkpoint: 0, mid_tile_x: 0.0 };
+        let right = Controls { right: true, ..Default::default() };
+        player.update(&mut world, right, &mut level);
+        let previous_speed = player.scroll_speed();
+        level.progress = 1;
+        world.bodies[player.body].set_velocity_x_px(-25.0);
+        player.stun(&mut world);
+        assert_eq!(world.bodies[player.body].velocity_px().0, -25.0);
+        assert_eq!(player.scroll_speed(), previous_speed);
+        player.update(&mut world, right, &mut level);
+        assert_eq!(level.progress, -2);
+        assert_eq!(world.bodies[player.body].velocity_px().0, -25.0);
+        assert!(!player.can_interact());
+        player.update(&mut world, right, &mut level);
+        assert_eq!(level.progress, -5);
+        assert!(!player.can_interact());
+        player.reach_checkpoint();
+        player.update(&mut world, Controls::default(), &mut level);
+        assert!(player.can_interact());
+        assert!(player.scroll_speed() > 0.0);
+        player.update(&mut world, Controls::default(), &mut level);
+        assert_eq!(player.scroll_speed(), 0.0);
+        assert_eq!(world.bodies[player.body].velocity_px().0, 0.0);
+    }
+
 }

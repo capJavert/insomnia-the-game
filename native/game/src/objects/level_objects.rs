@@ -15,6 +15,7 @@ use crate::physics::{Body, BodyId, ConvexFixtures, World};
 use super::fiend::{self, Fiend};
 use super::flying_fiend::{FlyingFiend, FrameSizes, IdleSound};
 use super::player::Player;
+use super::puzzle_block::{self, PuzzleBlock};
 use super::pond::{self, Pond};
 use super::trap::{self, Trap};
 
@@ -26,7 +27,13 @@ const TRAP_HINT: &str = "Hold <A> and Move";
 #[cfg(target_os = "vita")]
 const TRAP_HINT: &str = "Hold <Square> and Move";
 
-struct TrapHint {
+#[cfg(not(target_os = "vita"))]
+const BLOCK_HINT: &str = "Hold <A> to Move blocks";
+#[cfg(target_os = "vita")]
+const BLOCK_HINT: &str = "Hold <Square> to Move blocks";
+
+struct CheckpointHint {
+    text: &'static str,
     remaining: f32,
     position: (f32, f32),
 }
@@ -43,10 +50,11 @@ enum Object {
     Rock,
     Pond(Pond),
     Trap(Trap),
+    PuzzleBlock(PuzzleBlock),
     Platform { width: i32, height: i32, angle: i32 },
     Orb(Orb),
     Checkpoint,
-    TrapCheckpoint(TrapHint),
+    HintCheckpoint(CheckpointHint),
     Spikes { pending: bool },
     Finish,
     Fiend(Fiend),
@@ -61,6 +69,7 @@ enum PlayerOverlap {
     Finish,
     Hit,
     Boost,
+    Block,
 }
 
 #[derive(Default)]
@@ -81,7 +90,7 @@ enum Orb {
 #[derive(Default)]
 pub struct PlayerContacts {
     pub checkpoint: bool,
-    pub trap_hint: Option<BodyId>,
+    pub hint_checkpoint: Option<BodyId>,
     pub finish: bool,
     pub boosts: u32,
 }
@@ -144,6 +153,10 @@ impl LevelObjects {
                     Body::kinematic_box((x, y), SPIKE_WIDTH, SPIKE_HEIGHT * 0.8, 0.0),
                     Object::Spikes { pending: false },
                 ),
+                ObjectKind::PuzzleBlock => (
+                    Body::kinematic_box((x, y - puzzle_block::HEIGHT / 2.0), puzzle_block::WIDTH, puzzle_block::HEIGHT, 0.0),
+                    Object::PuzzleBlock(PuzzleBlock::default()),
+                ),
                 ObjectKind::Trap => (
                     Trap::body(x, f64::from(item.y)),
                     Object::Trap(Trap::default()),
@@ -152,12 +165,12 @@ impl LevelObjects {
                     Body::kinematic_circle((x, y - orb_half_size), ORB_RADIUS),
                     Object::Orb(Orb::Visible),
                 ),
-                ObjectKind::Checkpoint | ObjectKind::TrapCheckpoint | ObjectKind::Finish => {
+                ObjectKind::Checkpoint | ObjectKind::TrapCheckpoint | ObjectKind::BlockCheckpoint | ObjectKind::Finish => {
                     let height = f64::from(GAME_HEIGHT);
                     let body = Body::kinematic_box((x, y - height / 2.0), CHECKPOINT_WIDTH, height, 0.0);
                     let object = match item.kind {
                         ObjectKind::Finish => Object::Finish,
-                        ObjectKind::TrapCheckpoint => Object::TrapCheckpoint(TrapHint { remaining: 0.0, position: (0.0, (y - 300.0) as f32) }),
+                        ObjectKind::TrapCheckpoint | ObjectKind::BlockCheckpoint => Object::HintCheckpoint(CheckpointHint { text: if matches!(item.kind, ObjectKind::BlockCheckpoint) { BLOCK_HINT } else { TRAP_HINT }, remaining: 0.0, position: (0.0, (y - 300.0) as f32) }),
                         _ => Object::Checkpoint,
                     };
                     (body, object)
@@ -204,7 +217,7 @@ impl LevelObjects {
                     events.spike_hits += u32::from(*pending);
                     *pending = false;
                 }
-                Object::TrapCheckpoint(hint) => hint.remaining = (hint.remaining - dt).max(0.0),
+                Object::HintCheckpoint(hint) => hint.remaining = (hint.remaining - dt).max(0.0),
                 Object::Orb(Orb::Visible) => world.bodies[*body].set_velocity_y_px(bob_speed),
                 Object::Orb(state @ Orb::PendingCollection) => {
                     world.deactivate_kinematic(*body);
@@ -213,7 +226,7 @@ impl LevelObjects {
                     continue;
                 }
                 Object::Orb(Orb::Collected) => continue,
-                Object::Trap(_) => continue,
+                Object::Trap(_) | Object::PuzzleBlock(_) => continue,
                 Object::Fiend(fiend) => {
                     let distance = world.bodies[*body].position_px().0 - player_x;
                     if fiend.update(dt, distance, player.is_jumping()) {
@@ -251,11 +264,23 @@ impl LevelObjects {
         }
     }
 
+    pub fn update_blocks(&mut self, world: &mut World, player: &Player, interact: bool, left: bool, right: bool) {
+        let at_floor = player.at_floor(world);
+        for (body, object) in &mut self.objects {
+            if let Object::PuzzleBlock(block) = object {
+                block.update(&mut world.bodies[*body], player.scroll_speed(), at_floor, interact, left, right);
+            }
+        }
+    }
+
     fn allows_object_contact(&mut self, a: BodyId, b: BodyId) -> bool {
         if self.trap_hits_fiend(a, b) { return false; }
+        let block = |id| self.objects.binary_search_by_key(&id, |(id, _)| *id).ok()
+            .is_some_and(|index| matches!(self.objects[index].1, Object::PuzzleBlock(_)));
+        if block(a) && block(b) { return false; }
         for id in [a, b] {
             if let Ok(index) = self.objects.binary_search_by_key(&id, |(id, _)| *id) {
-                if matches!(self.objects[index].1, Object::Pond(_) | Object::Orb(_) | Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Spikes { .. } | Object::Fiend(_) | Object::FlyingFiend { .. }) {
+                if matches!(self.objects[index].1, Object::Pond(_) | Object::Orb(_) | Object::Checkpoint | Object::HintCheckpoint(_) | Object::Spikes { .. } | Object::Fiend(_) | Object::FlyingFiend { .. }) {
                     return false;
                 }
             }
@@ -283,13 +308,14 @@ impl LevelObjects {
             return if can_interact { PlayerOverlap::Solid } else { PlayerOverlap::Ignore };
         };
         let object = &mut self.objects[index].1;
-        if matches!(object, Object::Checkpoint | Object::TrapCheckpoint(_)) {
+        if matches!(object, Object::Checkpoint | Object::HintCheckpoint(_)) {
             return PlayerOverlap::Checkpoint;
         }
         if !can_interact {
             return PlayerOverlap::Ignore;
         }
         match object {
+            Object::PuzzleBlock(_) => PlayerOverlap::Block,
             Object::Pond(_) => PlayerOverlap::Boost,
             Object::Spikes { pending } => {
                 if can_take_hit {
@@ -331,16 +357,32 @@ impl LevelObjects {
         // Trap destruction is queued in the broadphase; disable the hand's
         // shape after stepping so subsequent frames cannot damage the player.
         let player_y = player.sprite_position(world).1;
+        let at_floor = player.at_floor(world);
         world.step_with_effects(crate::FIXED_STEP, &mut |a, b, bodies| {
             let other = if a == player.body { b } else if b == player.body { a } else { return self.allows_object_contact(a, b) };
-            match self.handle_player_overlap(other, player.can_interact(), !hit, interact) {
+            match self.handle_player_overlap(other, player.can_interact(), !hit && player.can_take_hit(), interact) {
+                PlayerOverlap::Block => {
+                    let index = self.objects.binary_search_by_key(&other, |(id, _)| *id).unwrap();
+                    if let Object::PuzzleBlock(block) = &mut self.objects[index].1 {
+                        if interact {
+                            if player.drag.is_none() {
+                                block.following = true;
+                                player.drag = Some(other);
+                            }
+                        } else {
+                            player.drag = None;
+                            block.following = false;
+                        }
+                    }
+                    return !at_floor;
+                }
                 PlayerOverlap::Solid => return true,
                 PlayerOverlap::Ignore => {}
                 PlayerOverlap::Checkpoint => {
                     contacts.checkpoint = true;
                     if let Ok(index) = self.objects.binary_search_by_key(&other, |(id, _)| *id) {
-                        if matches!(self.objects[index].1, Object::TrapCheckpoint(_)) {
-                            contacts.trap_hint = Some(other);
+                        if matches!(self.objects[index].1, Object::HintCheckpoint(_)) {
+                            contacts.hint_checkpoint = Some(other);
                         }
                     }
                 }
@@ -348,7 +390,10 @@ impl LevelObjects {
                     contacts.finish = true;
                     return true;
                 }
-                PlayerOverlap::Hit => hit = true,
+                PlayerOverlap::Hit => {
+                    hit = true;
+                    player.queue_damage();
+                }
                 PlayerOverlap::Boost => {
                     if player_y > f64::from(GAME_HEIGHT) - 300.0 {
                         player.pond_boost(&mut bodies[player.body]);
@@ -366,9 +411,9 @@ impl LevelObjects {
         contacts
     }
 
-    pub fn show_trap_hint(&mut self, checkpoint: BodyId, player_x: f64) {
+    pub fn show_checkpoint_hint(&mut self, checkpoint: BodyId, player_x: f64) {
         if let Ok(index) = self.objects.binary_search_by_key(&checkpoint, |(id, _)| *id) {
-            if let Object::TrapCheckpoint(hint) = &mut self.objects[index].1 {
+            if let Object::HintCheckpoint(hint) = &mut self.objects[index].1 {
                 hint.position.0 = player_x as f32;
                 hint.remaining = 5.0;
             }
@@ -397,8 +442,9 @@ impl LevelObjects {
             Object::Pond(_) => pond::WIDTH / 2.0,
             Object::Spikes { .. } => SPIKE_WIDTH / 2.0,
             Object::Trap(_) => trap::WIDTH / 2.0,
+            Object::PuzzleBlock(_) => puzzle_block::WIDTH / 2.0,
             Object::Orb(_) => orb_half_size,
-            Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Finish => CHECKPOINT_WIDTH / 2.0,
+            Object::Checkpoint | Object::HintCheckpoint(_) | Object::Finish => CHECKPOINT_WIDTH / 2.0,
             Object::Fiend(fiend) => fiend.half_width(engine),
             Object::FlyingFiend { enemy, .. } => enemy.half_width(),
             Object::Platform { width, height, .. } => f64::from(*width).hypot(f64::from(*height)) / 2.0,
@@ -408,9 +454,9 @@ impl LevelObjects {
     pub fn render(&self, engine: &mut Engine, world: &World) -> Result<(), String> {
         for (body, object) in &self.objects {
             let (x, y) = world.bodies[*body].position_px();
-            if let Object::TrapCheckpoint(hint) = object {
+            if let Object::HintCheckpoint(hint) = object {
                 if hint.remaining > 0.0 {
-                    engine.text.draw(&mut engine.canvas, TRAP_HINT, &TextStyle::hud(28), hint.position, (0.5, 0.5), 1.0)?;
+                    engine.text.draw(&mut engine.canvas, hint.text, &TextStyle::hud(28), hint.position, (0.5, 0.5), 1.0)?;
                 }
                 continue;
             }
@@ -424,6 +470,7 @@ impl LevelObjects {
 
             match *object {
                 Object::Pond(ref pond) => pond.render(engine, x, y)?,
+                Object::PuzzleBlock(_) => engine.draw_frame(puzzle_block::TEXTURE, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Trap(_) => {
                     let src = engine.assets.frame(trap::TEXTURE, &FrameId::Index(0));
                     let dst = FRect::new((x - trap::WIDTH / 2.0) as f32, (y - trap::HEIGHT / 2.0) as f32, trap::WIDTH as f32, trap::HEIGHT as f32);
@@ -435,7 +482,7 @@ impl LevelObjects {
                 Object::Orb(_) => engine.draw_frame(ORB, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Fiend(ref fiend) => fiend.render(engine, x, y)?,
                 Object::FlyingFiend { ref enemy, .. } => enemy.render(engine, x, y)?,
-                Object::Checkpoint | Object::TrapCheckpoint(_) | Object::Finish => {}
+                Object::Checkpoint | Object::HintCheckpoint(_) | Object::Finish => {}
                 Object::Platform { width, height, angle } => {
                     let (width, height) = (width as f32, height as f32);
                     let rect = FRect::new(x as f32 - width / 2.0, y as f32 - height / 2.0, width, height);
@@ -534,6 +581,10 @@ mod tests {
         assert!(level.progress < 120 && level.mid_tile_x > 0.0);
         player.update(&mut world, Controls::default(), &mut level);
         assert!(player.can_interact());
+        // resetStunned revives the player, retaining the previous rewind speed
+        // until the following update takes the ordinary movement branch.
+        assert!(player.scroll_speed() > 0.0);
+        player.update(&mut world, Controls::default(), &mut level);
         assert_eq!(player.scroll_speed(), 0.0);
     }
 
@@ -586,16 +637,16 @@ mod tests {
         let mut player = Player::new(&mut world, 500.0, 990.0);
         let checkpoint = world.add(Body::kinematic_box((500.0, 540.0), CHECKPOINT_WIDTH, 1080.0, 0.0));
         let mut objects = LevelObjects {
-            objects: vec![(checkpoint, Object::TrapCheckpoint(TrapHint { remaining: 0.0, position: (0.0, 780.0) }))],
+            objects: vec![(checkpoint, Object::HintCheckpoint(CheckpointHint { text: TRAP_HINT, remaining: 0.0, position: (0.0, 780.0) }))],
             rock_radius: 228.0, orb_half_size: 45.0, bob_tick: 0,
         };
-        assert_eq!(objects.step(&mut world, &mut player).trap_hint, Some(checkpoint));
-        objects.show_trap_hint(checkpoint, 500.0);
+        assert_eq!(objects.step(&mut world, &mut player).hint_checkpoint, Some(checkpoint));
+        objects.show_checkpoint_hint(checkpoint, 500.0);
         let dt = crate::FIXED_STEP as f32;
         for _ in 0..299 { objects.update(&mut world, &player, dt); }
-        assert!(matches!(&objects.objects[0].1, Object::TrapCheckpoint(hint) if hint.remaining > 0.0 && hint.position == (500.0, 780.0)));
+        assert!(matches!(&objects.objects[0].1, Object::HintCheckpoint(hint) if hint.remaining > 0.0 && hint.position == (500.0, 780.0)));
         for _ in 0..2 { objects.update(&mut world, &player, dt); }
-        assert!(matches!(&objects.objects[0].1, Object::TrapCheckpoint(hint) if hint.remaining == 0.0));
+        assert!(matches!(&objects.objects[0].1, Object::HintCheckpoint(hint) if hint.remaining == 0.0));
     }
 
     #[test]
@@ -628,6 +679,74 @@ mod tests {
         }
         player.update(&mut world, Controls { right: true, ..Default::default() }, &mut level);
         assert!((world.bodies[player.body].velocity_px().0 - 400.0 / 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn block_can_be_dragged_at_floor_and_stood_on_when_airborne() {
+        use crate::objects::player::{Controls, Level};
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut player = Player::new(&mut world, 500.0, 990.0);
+        for _ in 0..40 { world.step(crate::FIXED_STEP, &mut |_, _| true); }
+        let block = world.add(Body::kinematic_box((650.0, 1180.0), puzzle_block::WIDTH, puzzle_block::HEIGHT, 0.0));
+        let mut objects = LevelObjects {
+            objects: vec![(block, Object::PuzzleBlock(PuzzleBlock::default()))],
+            rock_radius: 228.0, orb_half_size: 45.0, bob_tick: 0,
+        };
+        objects.step_with_interact(&mut world, &mut player, true);
+        assert_eq!(player.drag, Some(block));
+        assert!(world.contacts.iter().all(|c| c.body_a != block && c.body_b != block));
+
+        let mut level = Level { progress: 0, checkpoint: 0, mid_tile_x: 0.0 };
+        for _ in 0..12 {
+            objects.update_blocks(&mut world, &player, true, false, true);
+            player.update(&mut world, Controls { right: true, ..Default::default() }, &mut level);
+            objects.step_with_interact(&mut world, &mut player, true);
+        }
+        assert!((world.bodies[block].position_px().0 - 730.0).abs() < 0.001);
+        objects.update_blocks(&mut world, &player, false, false, false);
+        objects.step_with_interact(&mut world, &mut player, false);
+        assert_eq!(player.drag, None);
+        assert_eq!(world.bodies[block].velocity_px().0, 0.0);
+
+        // Fall onto the top of the same block. It is solid above floor level.
+        world.bodies[player.body].position = [crate::physics::pxmi(730.0), crate::physics::pxmi(600.0)];
+        world.bodies[player.body].velocity = [0.0; 2];
+        for _ in 0..120 {
+            player.update(&mut world, Controls::default(), &mut level);
+            objects.step(&mut world, &mut player);
+        }
+        assert!((world.bodies[player.body].position_px().1 - 790.1).abs() < 0.02);
+        assert!(player.can_jump(&world));
+        assert!(!player.at_floor(&world));
+    }
+
+    #[test]
+    fn recovered_player_can_be_hit_during_fiend_animation_cooldown() {
+        use crate::objects::player::{Controls, Level};
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut player = Player::new(&mut world, 500.0, 990.0);
+        let fiend = Fiend::new(0.8);
+        let id = world.add(Body::kinematic_circle((600.0, 953.5), fiend.radius()));
+        let mut objects = LevelObjects {
+            objects: vec![(id, Object::Fiend(fiend))],
+            rock_radius: 228.0, orb_half_size: 45.0, bob_tick: 0,
+        };
+        let mut level = Level { progress: 10, checkpoint: 5, mid_tile_x: 0.0 };
+        let dt = crate::FIXED_STEP as f32;
+        objects.step(&mut world, &mut player);
+        assert_eq!(objects.update(&mut world, &player, dt).fiend_hits, 1);
+        player.update(&mut world, Controls::default(), &mut level);
+        assert!(player.take_damage());
+        assert!(!player.take_damage());
+        player.reach_checkpoint();
+        player.update(&mut world, Controls::default(), &mut level);
+        assert!(player.can_interact());
+        objects.step(&mut world, &mut player);
+        // A second hit costs a life, but doesn't restart the sound/attack pose.
+        assert_eq!(objects.update(&mut world, &player, dt).fiend_hits, 0);
+        player.update(&mut world, Controls::default(), &mut level);
+        assert!(player.take_damage());
+        assert!(!player.can_interact());
     }
 
 }

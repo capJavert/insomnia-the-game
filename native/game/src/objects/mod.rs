@@ -7,3 +7,4 @@ pub mod player;
 pub mod weather;
 pub mod trap;
 pub mod pond;
+pub mod puzzle_block;

@@ -51,6 +51,8 @@ pub enum ObjectKind {
     Trap,
     Spikes,
     Pond,
+    PuzzleBlock,
+    BlockCheckpoint,
     TrapCheckpoint,
     Checkpoint,
     Finish,
@@ -77,6 +79,14 @@ const fn trap_checkpoint(x: i32, y: i32) -> Placement {
 
 const fn pond(x: i32, y: i32) -> Placement {
     Placement { x, y, kind: ObjectKind::Pond }
+}
+
+const fn puzzle_block(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::PuzzleBlock }
+}
+
+const fn block_checkpoint(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::BlockCheckpoint }
 }
 
 const fn trap(x: i32, y: i32) -> Placement {
@@ -316,7 +326,10 @@ const OBJECTS_3: &[Placement] = &[
     rock(1200, 160),
     rock(1300, 220),
     rock(1800, 100),
-    checkpoint(2100, 0),
+    block_checkpoint(2100, 0),
+    puzzle_block(3000, -400),
+    puzzle_block(3500, -200),
+    puzzle_block(4000, -300),
     rock(5000, 500),
     rock(5000, 250),
     rock(5000, 100),
@@ -376,14 +389,18 @@ const OBJECTS_4: &[Placement] = &[
     platform(5300, 0, 40, 80, 5),
     platform(5730, 20, 1000, 40, 5),
     checkpoint(3500, 0),
-    checkpoint(8000, 0),
+    block_checkpoint(8000, 0),
+    puzzle_block(9000, -200),
+    puzzle_block(8600, -300),
     platform(9600, 0, 40, 500, 0),
     platform(9820, 500, 500, 40, 0),
     platform(10040, 0, 40, 500, 0),
     orb(9830, 620),
     checkpoint(10200, 0),
     flying_fiend(11200, 200, 0.4),
-    checkpoint(12000, 0),
+    block_checkpoint(12000, 0),
+    puzzle_block(12700, -400),
+    puzzle_block(12300, -200),
     spikes(14000, 0),
     spikes(14150, 0),
     flying_fiend(14000, 300, 0.5),

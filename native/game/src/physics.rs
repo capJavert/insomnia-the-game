@@ -143,6 +143,7 @@ pub struct Body {
     inv_mass: f64,
     pub damping: f64,
     pub angular_velocity: f64,
+    pub angular_damping: f64,
     inv_inertia: f64,
     angular_lambda: f64,
     shape: Shape,
@@ -167,6 +168,7 @@ impl Body {
             inv_mass,
             damping: DEFAULT_DAMPING,
             angular_velocity: 0.0,
+            angular_damping: DEFAULT_DAMPING,
             inv_inertia: 0.0,
             angular_lambda: 0.0,
             shape,
@@ -199,6 +201,7 @@ impl Body {
     pub fn trap(position_px: (f64, f64), width: f64, height: f64) -> Self {
         let mut body = Self::kinematic_box(position_px, width, height, 0.0);
         body.mass = 4.0;
+        body.angular_damping = 1.0;
         body.inv_inertia = 12.0 / (pxmi(width).powi(2) + pxmi(height).powi(2));
         body
     }
@@ -343,6 +346,7 @@ impl World {
     /// World.internalStep. `filter` is Phaser's postBroadphase callback
     /// (Main.handleContact): called for pairs of two sprite bodies whose
     /// bounds overlap; returning false drops the pair before any collision.
+    #[cfg(test)]
     pub fn step(&mut self, h: f64, filter: &mut dyn FnMut(BodyId, BodyId) -> bool) {
         self.step_with_effects(h, &mut |a, b, _| filter(a, b));
     }
@@ -353,7 +357,7 @@ impl World {
         for body in self.bodies.iter_mut().filter(|b| b.kind == BodyType::Dynamic) {
             body.force = add(body.force, scale(GRAVITY, body.mass));
             body.velocity = scale(body.velocity, (1.0 - body.damping).powf(h));
-            body.angular_velocity *= (1.0 - DEFAULT_DAMPING).powf(h);
+            body.angular_velocity *= (1.0 - body.angular_damping).powf(h);
         }
 
         // Broadphase + postBroadphase filter + narrowphase.

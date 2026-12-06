@@ -181,9 +181,46 @@ level coordinate. Main.handleContact suppresses physical contact. When the
 player overlaps the box below sprite y=780, it sets upward velocity to
 1380 px/s during broadphase, after damping and before integration. The boost
 animation and sound (volume 0.6) start immediately. The movement modifier is
-0.4 while boosted and resets on ground contact.
+0.4 while boosted and resets on ground contact. Each boosted player update
+also schedules the web's four-second endPondBoost timer. Pending timers survive
+landing, so a deadline from an earlier boost can end a later one.
 
 The sprite pulses between alpha 1 and 0.8 every half second. Each pond has ten
 5×10 px cyan particles emitted across 200 px. They rise at randomized speeds
 up to 2000 px/s for 200 ms, then return to the floor and recycle, following the
 web emitter. Particle updates begin when the intro starts fading.
+
+
+## Puzzle blocks
+
+Seven 250×600 px kinematic blocks retain the web level coordinates, with their
+centers raised by half the sprite height. Hold Interact on player AABB overlap
+to select a single block. It follows Left / Right at 400 px/s with the same
+screen limits as the trap. Unselected blocks follow world scrolling.
+
+The web's `touchingDown` uses sprite y > 1000, rather than a physics ground
+contact. At that height the callback suppresses player/block collision, allowing
+dragging. Above it the block is solid, allowing the player to land and jump on
+it. Block/block pairs are filtered by the puzzle collision group.
+
+The three block checkpoints show a five-second instruction with A on desktop
+or Square on Vita, using the same display behavior as the trap hint.
+
+
+## Recovery, cooldown and transitions
+
+Player damage is queued independently of enemy animation and audio. Ground
+fiend attack cooldown suppresses the repeated pose/sound, while a recovered
+player can still take another hit. Player.update consumes the queued damage
+once. Main checks defeat on the next update, matching the web's order.
+
+Stun preserves horizontal velocity and scroll speed on entry. Rewinding
+subtracts three progress units per update without clamping at zero. Recovery
+waits for checkpoint overlap and retains the rewind speed through the revive
+tick, then normal movement resets it on the following tick.
+
+Material.setProperties sets angular damping to 1 even though its material-name
+switch never applies. Dynamic traps use that value before integration.
+
+During menu, defeat and completion fades, player control stops while object
+updates, timers, weather and physics keep running beneath the overlay.

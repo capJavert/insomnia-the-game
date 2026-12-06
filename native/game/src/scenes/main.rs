@@ -196,14 +196,13 @@ impl Scene for Main {
                 let exit = *exit;
                 return Ok(Some(self.destination(engine, exit)));
             }
-            return Ok(None);
         }
         // ESC / Start works even during the intro, as on web.
-        if engine.input.pressed(Action::Quit) {
+        if self.leaving.is_none() && engine.input.pressed(Action::Quit) {
             self.leave(Exit::Menu);
-            return Ok(None);
         }
 
+        self.player.advance_timers(dt);
         self.bottom_tile_x += GROUND_FOG_SPEED * dt;
         self.weather.update(dt);
 
@@ -218,12 +217,18 @@ impl Scene for Main {
             }
         }
 
+        let ready = self.intro_fading && self.leaving.is_none();
+
         // Main.js updates objects first, using the previous frame's scroll speed.
         self.objects.update_traps(
             &mut self.world, self.player.scroll_speed(), engine.input.held(Action::Interact),
             engine.input.held(Action::Left), engine.input.held(Action::Right),
         );
-        let events = self.objects.update_gameplay(&mut self.world, &self.player, dt, self.intro_fading);
+        self.objects.update_blocks(
+            &mut self.world, &self.player, engine.input.held(Action::Interact),
+            engine.input.held(Action::Left), engine.input.held(Action::Right),
+        );
+        let events = self.objects.update_gameplay(&mut self.world, &self.player, dt, ready);
         for (channel, sound) in events.flying_audio {
             match sound {
                 IdleSound::Play => {
@@ -244,24 +249,20 @@ impl Scene for Main {
             }
         }
 
-        let damaged = events.fiend_hits > 0 || events.spike_hits > 0;
-        if damaged {
-            if events.fiend_hits > 0 {
-                if let Ok(channel) = Channel::all().play(engine.assets.sound("fiend-hit"), 0) {
-                    channel.set_volume((FIEND_HIT_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
-                }
+        if events.fiend_hits > 0 {
+            if let Ok(channel) = Channel::all().play(engine.assets.sound("fiend-hit"), 0) {
+                channel.set_volume((FIEND_HIT_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
             }
-            self.health = self.health.saturating_sub(1);
-            self.player.stun(&mut self.world);
-            if self.health == 0 {
-                self.leave(Exit::Restart);
-                return Ok(None);
-            }
+        }
+        // Main.js tests for zero health before Player.update applies the
+        // pending hit. Defeat transitions therefore start on the next tick.
+        if ready && self.health == 0 {
+            self.leave(Exit::Restart);
         }
 
         // game.ready is set when the intro starts fading; until then update()
         // returns before the player is updated. Physics steps regardless.
-        if self.intro_fading && !damaged {
+        if ready && self.leaving.is_none() {
             let input = &engine.input;
             let keys = Controls {
                 left: input.held(Action::Left),
@@ -274,6 +275,9 @@ impl Scene for Main {
                 }
             }
         }
+        if self.player.take_damage() {
+            self.health = self.health.saturating_sub(1);
+        }
         let contacts = self.objects.step_with_interact(&mut self.world, &mut self.player, engine.input.held(Action::Interact));
         for _ in 0..contacts.boosts {
             if let Ok(channel) = Channel::all().play(engine.assets.sound("girl-boost"), 0) {
@@ -282,8 +286,8 @@ impl Scene for Main {
         }
         if contacts.checkpoint {
             if self.progress.progress > self.progress.checkpoint || !self.player.can_interact() {
-                if let Some(checkpoint) = contacts.trap_hint {
-                    self.objects.show_trap_hint(checkpoint, self.player.sprite_position(&self.world).0);
+                if let Some(checkpoint) = contacts.hint_checkpoint {
+                    self.objects.show_checkpoint_hint(checkpoint, self.player.sprite_position(&self.world).0);
                 }
             }
             if self.progress.progress > self.progress.checkpoint {
@@ -292,7 +296,7 @@ impl Scene for Main {
             self.progress.checkpoint = self.progress.progress;
             self.player.reach_checkpoint();
         }
-        if contacts.finish && self.intro_fading {
+        if contacts.finish && ready && self.leaving.is_none() {
             self.player.idle();
             self.leave(Exit::Complete);
         }
@@ -321,6 +325,58 @@ impl Scene for Main {
         if let Some((leaving, _)) = &self.leaving {
             leaving.render(engine)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Screen, input::Input};
+
+    #[test]
+    fn exit_fades_keep_physics_and_object_updates_running() -> Result<(), String> {
+        // This is the only SDL-backed test; all other regression tests use
+        // plain game state. Dummy drivers keep it silent and windowless.
+        sdl2::hint::set("SDL_VIDEODRIVER", "dummy");
+        sdl2::hint::set("SDL_AUDIODRIVER", "dummy");
+        let sdl = sdl2::init()?;
+        let video = sdl.video()?;
+        let _audio = sdl.audio()?;
+        let _image = sdl2::image::init(sdl2::image::InitFlag::PNG)?;
+        let _mixer = sdl2::mixer::init(sdl2::mixer::InitFlag::MP3)?;
+        sdl2::mixer::open_audio(44_100, sdl2::mixer::DEFAULT_FORMAT, 2, 1024)?;
+        sdl2::mixer::allocate_channels(16);
+        let window = video.window("fade regression", 960, 544).hidden().build().map_err(|e| e.to_string())?;
+        let canvas = window.into_canvas().software().build().map_err(|e| e.to_string())?;
+        let input = Input::new(sdl.game_controller()?, Screen::fit((960, 544)));
+        let mut engine = Engine::new(canvas, input)?;
+        let mut preload = super::super::preload(SceneId::Main(1));
+        while preload.update(&mut engine, crate::FIXED_STEP as f32)?.is_none() {}
+        for exit in [Exit::Menu, Exit::Restart, Exit::Complete] {
+            let mut scene = Main::new(&mut engine, 1)?;
+            scene.intro_fading = true;
+            scene.progress.progress = 12;
+            let dt = crate::FIXED_STEP as f32;
+            // Put the player at the scrolling threshold and start right movement.
+            scene.world.bodies[scene.player.body].position[0] = crate::physics::pxmi(545.0);
+            scene.player.update(&mut scene.world, Controls { right: true, ..Default::default() }, &mut scene.progress);
+            scene.world.bodies[scene.player.body].set_velocity_y_px(-100.0);
+            let player_y = scene.player.sprite_position(&scene.world).1;
+            // Body 5 is the first level object's rock, after four walls and player.
+            let rock_x = scene.world.bodies[5].position_px().0;
+            let progress = scene.progress.progress;
+            scene.leave(exit);
+            assert!(scene.update(&mut engine, dt)?.is_none());
+            assert!(scene.player.sprite_position(&scene.world).1 < player_y);
+            assert!(scene.world.bodies[5].position_px().0 < rock_x);
+            assert_eq!(scene.progress.progress, progress, "player controls must stop during exit");
+            assert!(scene.bottom_tile_x < 0.0);
+            assert!(scene.leaving.as_ref().unwrap().0.background_alpha.value() > 0.0);
+        }
+        Channel::all().halt();
+        drop(engine);
+        sdl2::mixer::close_audio();
         Ok(())
     }
 }

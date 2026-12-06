@@ -45,7 +45,9 @@ impl Fiend {
             self.attack = Attack::Pending;
             true
         } else {
-            false
+            // forceHit's cooldown gates its animation/sound, while
+            // Main.handleContact may still flag player damage.
+            !self.trapped()
         }
     }
 

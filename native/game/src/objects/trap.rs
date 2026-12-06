@@ -82,4 +82,18 @@ mod tests {
         assert!((y - 539.6).abs() < 0.5, "{y}");
     }
 
+    #[test]
+    fn trap_angular_damping_stops_rotation_before_integration() {
+        let mut world = World::with_bounds(-1024.0, 0.0, 2944.0, 1080.0);
+        let mut body = Trap::body(400.0, 600.0);
+        body.set_trap_dynamic(true);
+        body.angle = 0.1;
+        body.angular_velocity = 3.0;
+        let id = world.add(body);
+        world.step(crate::FIXED_STEP, &mut |_, _| true);
+        assert_eq!(world.bodies[id].angular_velocity, 0.0);
+        assert_eq!(world.bodies[id].angle, 0.1);
+        assert!(world.bodies[id].velocity_px().1 > 0.0, "linear gravity must still act");
+    }
+
 }
