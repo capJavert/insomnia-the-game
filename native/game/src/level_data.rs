@@ -50,6 +50,7 @@ pub enum ObjectKind {
     Orb,
     Trap,
     Spikes,
+    Pond,
     TrapCheckpoint,
     Checkpoint,
     Finish,
@@ -72,6 +73,10 @@ const fn spikes(x: i32, y: i32) -> Placement {
 
 const fn trap_checkpoint(x: i32, y: i32) -> Placement {
     Placement { x, y, kind: ObjectKind::TrapCheckpoint }
+}
+
+const fn pond(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Pond }
 }
 
 const fn trap(x: i32, y: i32) -> Placement {
@@ -218,6 +223,7 @@ const OBJECTS_2: &[Placement] = &[
     platform(12120, 0, 40, 400, 0),
     platform(12560, 0, 40, 400, 0),
     checkpoint(13400, 0),
+    pond(14000, 0),
     spikes(14300, 0),
     spikes(14690, 0),
     spikes(15080, 0),
@@ -229,6 +235,7 @@ const OBJECTS_2: &[Placement] = &[
     rock(16400, 100),
     spikes(16700, 0),
     spikes(17090, 0),
+    pond(17200, 0),
     spikes(17480, 0),
     spikes(17870, 0),
     spikes(18260, 0),
@@ -239,6 +246,7 @@ const OBJECTS_2: &[Placement] = &[
     rock(19440, 100),
     checkpoint(22800, 0),
     checkpoint(28500, 0),
+    pond(29300, 0),
     spikes(29600, 0),
     spikes(29990, 0),
     spikes(30380, 0),
@@ -247,6 +255,7 @@ const OBJECTS_2: &[Placement] = &[
     platform(30770, 0, 40, 150, 0),
     platform(30990, 150, 500, 40, 0),
     platform(31210, 0, 40, 150, 0),
+    pond(31430, 0),
     spikes(31730, 0),
     spikes(32120, 0),
     spikes(32510, 0),
@@ -320,6 +329,7 @@ const OBJECTS_3: &[Placement] = &[
     rock(7400, 100),
     platform(7700, 270, 1000, 40, -10),
     checkpoint(10000, 0),
+    pond(10300, 0),
     platform(10800, 0, 40, 500, 0),
     platform(11020, 500, 500, 40, 0),
     platform(11240, 0, 40, 500, 0),
@@ -412,20 +422,24 @@ const OBJECTS_5: &[Placement] = &[
     checkpoint(4000, 0),
     flying_fiend(5000, 300, 0.6),
     checkpoint(10200, 0),
+    pond(10700, 0),
     fiend(11100, -50, 0.7),
     fiend(11400, -50, 0.7),
     fiend(11700, -50, 0.7),
     spikes(12100, 0),
+    pond(12150, 0),
     spikes(12200, 0),
     fiend(12600, -50, 0.7),
     fiend(12900, -50, 0.7),
     fiend(13200, -50, 0.7),
     spikes(13600, 0),
+    pond(13650, 0),
     spikes(13700, 0),
     fiend(14000, -50, 0.7),
     fiend(14300, -50, 0.7),
     fiend(14600, -50, 0.7),
     spikes(14950, 0),
+    pond(14950, 0),
     checkpoint(16000, 0),
     orb(500, 90),
     orb(860, 90),

@@ -6,3 +6,4 @@ pub mod level_objects;
 pub mod player;
 pub mod weather;
 pub mod trap;
+pub mod pond;

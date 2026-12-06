@@ -344,6 +344,11 @@ impl World {
     /// (Main.handleContact): called for pairs of two sprite bodies whose
     /// bounds overlap; returning false drops the pair before any collision.
     pub fn step(&mut self, h: f64, filter: &mut dyn FnMut(BodyId, BodyId) -> bool) {
+        self.step_with_effects(h, &mut |a, b, _| filter(a, b));
+    }
+
+    /// Broadphase gameplay callbacks can change velocity before contacts and integration.
+    pub fn step_with_effects(&mut self, h: f64, filter: &mut dyn FnMut(BodyId, BodyId, &mut [Body]) -> bool) {
         // Gravity force and damping for dynamic bodies.
         for body in self.bodies.iter_mut().filter(|b| b.kind == BodyType::Dynamic) {
             body.force = add(body.force, scale(GRAVITY, body.mass));
@@ -370,9 +375,10 @@ impl World {
                 if a.lower[1] > b.upper[1] || b.lower[1] > a.upper[1] {
                     continue;
                 }
-                if bi.sprite && bj.sprite && !filter(i, j) {
+                if bi.sprite && bj.sprite && !filter(i, j, &mut self.bodies) {
                     continue;
                 }
+                let (bi, bj) = (&self.bodies[i], &self.bodies[j]);
                 // runNarrowphase puts the shape with the lower type id first.
                 let (first, second) = if bi.shape.type_id() < bj.shape.type_id() { (i, j) } else { (j, i) };
                 Self::narrowphase(&self.bodies, &mut self.contacts, first, second);

@@ -172,3 +172,18 @@ player AABB overlap. Stunned players pass through them during recovery.
 The Level 1 trap checkpoint shows “Hold <A> and Move” on desktop or
 “Hold <Square> and Move” on Vita. The hint is centered at the player's x
 coordinate, 300 px above the checkpoint's level coordinate, for five seconds.
+
+
+## Ponds
+
+Ponds use a 250×400 px kinematic box, centered half the sprite height above the
+level coordinate. Main.handleContact suppresses physical contact. When the
+player overlaps the box below sprite y=780, it sets upward velocity to
+1380 px/s during broadphase, after damping and before integration. The boost
+animation and sound (volume 0.6) start immediately. The movement modifier is
+0.4 while boosted and resets on ground contact.
+
+The sprite pulses between alpha 1 and 0.8 every half second. Each pond has ten
+5×10 px cyan particles emitted across 200 px. They rise at randomized speeds
+up to 2000 px/s for 200 ms, then return to the floor and recycle, following the
+web emitter. Particle updates begin when the intro starts fading.

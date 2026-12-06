@@ -223,7 +223,7 @@ impl Scene for Main {
             &mut self.world, self.player.scroll_speed(), engine.input.held(Action::Interact),
             engine.input.held(Action::Left), engine.input.held(Action::Right),
         );
-        let events = self.objects.update(&mut self.world, &self.player, dt);
+        let events = self.objects.update_gameplay(&mut self.world, &self.player, dt, self.intro_fading);
         for (channel, sound) in events.flying_audio {
             match sound {
                 IdleSound::Play => {
@@ -274,7 +274,12 @@ impl Scene for Main {
                 }
             }
         }
-        let contacts = self.objects.step_with_interact(&mut self.world, &self.player, engine.input.held(Action::Interact));
+        let contacts = self.objects.step_with_interact(&mut self.world, &mut self.player, engine.input.held(Action::Interact));
+        for _ in 0..contacts.boosts {
+            if let Ok(channel) = Channel::all().play(engine.assets.sound("girl-boost"), 0) {
+                channel.set_volume((0.6 * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+            }
+        }
         if contacts.checkpoint {
             if self.progress.progress > self.progress.checkpoint || !self.player.can_interact() {
                 if let Some(checkpoint) = contacts.trap_hint {

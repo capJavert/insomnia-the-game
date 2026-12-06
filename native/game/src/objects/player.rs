@@ -174,6 +174,13 @@ impl Player {
         landed
     }
 
+    pub fn pond_boost(&mut self, body: &mut Body) {
+        self.animations.play("jump");
+        self.jumping = true;
+        self.pond_boost = true;
+        body.set_velocity_y_px(-1380.0);
+    }
+
     pub fn is_jumping(&self) -> bool {
         self.jumping
     }
