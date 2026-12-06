@@ -49,7 +49,14 @@ pub struct Buttons {
 
 impl Buttons {
     pub fn new(items: Vec<Button>) -> Self {
-        Self { items, focus: None }
+        let focus = items.iter().position(Button::selectable);
+        Self { items, focus }
+    }
+
+    pub fn select(&mut self, action: SceneId) {
+        if let Some(index) = self.items.iter().position(|button| button.selectable() && button.action == Some(action)) {
+            self.focus = Some(index);
+        }
     }
 
     /// Moves focus by `step` through selectable buttons in creation order.

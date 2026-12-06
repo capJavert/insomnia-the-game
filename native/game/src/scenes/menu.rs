@@ -18,13 +18,19 @@ impl Menu {
         let controls = Button::new(engine, "Controls", x, play.y + play.height + 20.0, Some(SceneId::Controls))?;
         let stats = Button::new(engine, "Achievements", x, controls.y + controls.height + 20.0, Some(SceneId::Stats))?;
         let credits = Button::new(engine, "Credits", x, stats.y + stats.height + 20.0, Some(SceneId::Credits))?;
-        Ok(Self { buttons: Buttons::new(vec![play, controls, stats, credits]) })
+        let mut buttons = Buttons::new(vec![play, controls, stats, credits]);
+        buttons.select(engine.menu_selection);
+        Ok(Self { buttons })
     }
 }
 
 impl Scene for Menu {
     fn update(&mut self, engine: &mut Engine, _dt: f32) -> Result<Option<SceneId>, String> {
-        Ok(self.buttons.update(engine))
+        let next = self.buttons.update(engine);
+        if let Some(selected) = next {
+            engine.menu_selection = selected;
+        }
+        Ok(next)
     }
 
     fn render(&mut self, engine: &mut Engine) -> Result<(), String> {

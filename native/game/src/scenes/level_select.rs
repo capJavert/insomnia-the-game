@@ -37,7 +37,11 @@ impl LevelSelect {
                 buttons[level as usize].disable();
             }
         }
-        Ok(Self { buttons: Buttons::new(buttons) })
+        let mut buttons = Buttons::new(buttons);
+        // Completing the final level saves LAST_LEVEL + 1 as progress.
+        let selected_level = if (1..=LAST_LEVEL).contains(&progress) { progress } else { 1 };
+        buttons.select(SceneId::Main(selected_level));
+        Ok(Self { buttons })
     }
 }
 

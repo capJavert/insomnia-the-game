@@ -64,6 +64,8 @@ pub struct Engine {
     pub input: Input,
     pub text: Text,
     pub save: Save,
+    /// Main-menu option last opened during this session.
+    pub menu_selection: crate::scenes::SceneId,
 }
 
 impl Engine {
@@ -76,6 +78,7 @@ impl Engine {
             input,
             text: Text::new(creator)?,
             save: Save::load(),
+            menu_selection: crate::scenes::SceneId::LevelSelect,
         })
     }
 
