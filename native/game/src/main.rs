@@ -11,6 +11,7 @@
 mod engine;
 mod level_data;
 mod objects;
+mod physics;
 mod scenes;
 
 use std::time::Instant;

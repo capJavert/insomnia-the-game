@@ -13,7 +13,8 @@ use crate::engine::text::TextStyle;
 use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{self, Level};
-use crate::objects::player::Player;
+use crate::objects::player::{Controls, Level as Progress, Player};
+use crate::physics::World;
 use crate::objects::weather::Weather;
 
 /// Mixer channels reserved for the two background loops (see main.rs), so
@@ -23,10 +24,13 @@ pub const WIND_CHANNEL: Channel = Channel(1);
 const WIND_VOLUME: f32 = 0.2;
 
 const START_HEALTH: u32 = 4;
-// Main.create spawns the player at (150, height - 95); P2 then lets her settle
-// on the world bound at y = 1000.1 (measured in Chrome). Until phase 2 adds
-// physics she is placed there directly.
-const PLAYER_START: (f32, f32) = (150.0, 1000.1);
+// Main.create: the player spawns at (150, height - 95) and P2 lets her settle.
+const PLAYER_START: (f64, f64) = (150.0, GAME_HEIGHT as f64 - 95.0);
+// game.world.setBounds(-1024, 0, width + 1024, height) before P2 starts.
+const WORLD_LEFT: f64 = -1024.0;
+// Phaser steps P2 by a fixed 1/60 s each frame (useElapsedTime = false).
+const PHYSICS_STEP: f64 = 1.0 / 60.0;
+const DROP_VOLUME: f32 = 0.1;
 const INTRO_SECONDS: f32 = 4.0;
 const INTRO_TEXT_FADE: f32 = 0.5;
 const INTRO_BACKGROUND_FADE: f32 = 2.0;
@@ -72,10 +76,10 @@ pub struct Main {
     level: &'static Level,
     health: u32,
     orb_count: u32,
-    progress: i64,
+    progress: Progress,
+    world: World,
     player: Player,
     weather: Weather,
-    mid_tile_x: f32,
     bottom_tile_x: f32,
     /// clearStartMessage fires after INTRO_SECONDS and starts the fade-out.
     intro_timer: Timer,
@@ -96,15 +100,18 @@ impl Main {
         WIND_CHANNEL.set_volume((WIND_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
         WIND_CHANNEL.play(engine.assets.sound("background-wind"), -1)?;
 
+        let mut world = World::with_bounds(WORLD_LEFT, 0.0, GAME_WIDTH as f64 - WORLD_LEFT, GAME_HEIGHT as f64);
+        let player = Player::new(&mut world, PLAYER_START.0, PLAYER_START.1);
+
         Ok(Self {
             level_id,
             level,
             health: START_HEALTH,
             orb_count: 0,
-            progress: 0,
-            player: Player::new(PLAYER_START.0, PLAYER_START.1),
+            progress: Progress { progress: 0, checkpoint: 0, mid_tile_x: 0.0 },
+            world,
+            player,
             weather: Weather::new(engine, level.fog)?,
-            mid_tile_x: 0.0,
             bottom_tile_x: 0.0,
             intro_timer: Timer::new(INTRO_SECONDS),
             intro: Some(Message::new(level.intro, 1.0, 1.0)),
@@ -142,7 +149,7 @@ impl Scene for Main {
         if let Some(leaving) = &mut self.leaving {
             leaving.update(dt);
             if leaving.background_alpha.done() {
-                engine.save.record_score(self.level_id, self.progress);
+                engine.save.record_score(self.level_id, self.progress.progress);
                 return Ok(Some(SceneId::Menu));
             }
             return Ok(None);
@@ -168,11 +175,23 @@ impl Scene for Main {
         }
 
         // game.ready is set when the intro starts fading; until then update()
-        // returns before the player is updated, so she shows her first atlas
-        // frame and doesn't animate.
+        // returns before the player is updated. Physics steps regardless.
         if self.intro_fading {
-            self.player.update(dt);
+            let input = &engine.input;
+            let keys = Controls {
+                left: input.held(Action::Left),
+                right: input.held(Action::Right),
+                up: input.held(Action::Up) || input.held(Action::Confirm),
+            };
+            if self.player.update(&mut self.world, keys, &mut self.progress) {
+                if let Ok(channel) = Channel::all().play(engine.assets.sound("girl-drop"), 0) {
+                    channel.set_volume((DROP_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+                }
+            }
         }
+        // No level objects yet, so the postBroadphase filter has nothing to decide.
+        self.world.step(PHYSICS_STEP, &mut |_, _| true);
+        self.player.animate(dt);
         Ok(None)
     }
 
@@ -181,8 +200,8 @@ impl Scene for Main {
 
         let mid_key = format!("background-mid-lvl{}", self.level_id);
         let mid_height = engine.assets.texture(&mid_key).query().height;
-        engine.draw_tiled(&mid_key, Rect::new(0, (GAME_HEIGHT - mid_height) as i32, GAME_WIDTH, mid_height), self.mid_tile_x)?;
-        self.player.render(engine)?;
+        engine.draw_tiled(&mid_key, Rect::new(0, (GAME_HEIGHT - mid_height) as i32, GAME_WIDTH, mid_height), self.progress.mid_tile_x as f32)?;
+        self.player.render(engine, &self.world)?;
         let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
         engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
         // (level objects go here)
