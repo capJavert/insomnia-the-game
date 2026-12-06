@@ -81,6 +81,10 @@ impl Assets {
         self.textures.get(key).unwrap_or_else(|| panic!("texture not loaded: {key}"))
     }
 
+    pub fn set_alpha(&mut self, key: &str, alpha: u8) {
+        self.textures.get_mut(key).unwrap_or_else(|| panic!("texture not loaded: {key}")).set_alpha_mod(alpha);
+    }
+
     /// Source rectangle of a frame: by index in a spritesheet (row-major, as
     /// Phaser numbers them) or by name in an atlas.
     pub fn frame(&self, key: &str, frame: &FrameId) -> Rect {

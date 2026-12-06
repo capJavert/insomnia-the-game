@@ -117,8 +117,22 @@ Orbs scroll with the other objects and bob in half-second intervals at 10 px/s.
 20 px-radius body and the player can interact. It rejects the pair before
 narrowphase, even if the circles would touch. The next update removes the orb
 from the broadphase and render list, plays the pickup sound, and awards one orb
-and up to one life. Circle–circle physics, traps and other contact effects
-remain for later slices.
+and up to one life. Circle–circle physics and traps remain for later slices.
+
+## Checkpoints and ground fiends
+
+- Checkpoints are invisible 10 px-wide boxes covering the height of the level.
+  Their AABB overlap records the player's scroll progress and allows a stunned
+  player to recover. Advancing to a checkpoint clears objects already off the
+  left edge. Only the final marker also allows a physical response and completes
+  the level, as in `Main.handleContact`.
+- Ground fiends use a kinematic circle with radius `160 × scale` px. The
+  broadphase queues at most one hit per player per step and skips physical
+  contact. On the next update the shadow shows its high or low attack pose,
+  takes one life, and starts its one-second cooldown.
+- The player hides and scrolls the level backward while stunned. Checkpoints
+  still interact during this rewind. At zero lives the level restarts.
+- Traps and their interaction hints are deferred until their mechanics are active.
 
 ## Validation
 

@@ -1,6 +1,4 @@
-// objects/Player.js: the girl's P2 body, movement and animations. Phase 2
-// ports movement, jumping and world scrolling; damage, stun, pond boost and
-// object dragging come with the level objects in phase 3.
+// objects/Player.js: the girl's body, movement, animations and stun recovery.
 
 use crate::engine::sprite::{frame_names, Animations, FrameId};
 use crate::engine::Engine;
@@ -14,6 +12,7 @@ const RADIUS: f64 = 90.0;
 // Player.js sets angularDamping 1, which has no effect with fixedRotation.
 const MASS: f64 = 1.0;
 const SPEED: f64 = 400.0;
+const STUN_REWIND_SPEED: f64 = -1200.0;
 const JUMP_SPEED: f64 = 980.0;
 const FALLING_SPEED: f64 = 250.0;
 const BODY_OFFSET: f64 = 10.0;
@@ -46,6 +45,7 @@ pub struct Player {
     offset_y: f64,
     jumping: bool,
     stunned: bool,
+    checkpoint_reached: bool,
     pond_boost: bool,
     /// Movement divisor: 0.9 on the ground, 1.1 in the air, 0.4 pond boost.
     modifier: f64,
@@ -70,6 +70,7 @@ impl Player {
             offset_y: BODY_OFFSET,
             jumping: false,
             stunned: false,
+            checkpoint_reached: false,
             pond_boost: false,
             modifier: 1.0,
             speed: 0.0,
@@ -110,13 +111,22 @@ impl Player {
             }
         }
 
-        if !self.stunned {
-            world.bodies[self.body].set_velocity_x_px(0.0);
-            self.speed = 0.0;
+        world.bodies[self.body].set_velocity_x_px(0.0);
+        self.speed = 0.0;
+        if self.stunned {
+            if self.checkpoint_reached || (level.checkpoint == 0 && level.progress <= 0) {
+                self.stunned = false;
+                self.checkpoint_reached = false;
+            } else {
+                self.speed = STUN_REWIND_SPEED;
+                level.mid_tile_x += 15.0 / self.modifier;
+                level.progress = (level.progress - 3).max(0);
+                return false;
+            }
         }
 
         let x = world.bodies[self.body].position_px().0;
-        if keys.left && !self.stunned {
+        if keys.left {
             if x > LEFT_LIMIT {
                 world.bodies[self.body].set_velocity_x_px(-SPEED / self.modifier);
             } else if level.progress > level.checkpoint {
@@ -127,7 +137,7 @@ impl Player {
             if can_jump {
                 self.animations.play(if level.progress > 0 || x > LEFT_LIMIT { "left" } else { "idle" });
             }
-        } else if keys.right && !self.stunned {
+        } else if keys.right {
             if RIGHT_LIMIT > x {
                 world.bodies[self.body].set_velocity_x_px(SPEED / self.modifier);
             } else {
@@ -142,7 +152,7 @@ impl Player {
             self.animations.play("idle");
         }
 
-        if keys.up && can_jump && !self.stunned {
+        if keys.up && can_jump {
             self.animations.play("jump");
             self.jumping = true;
             world.bodies[self.body].set_velocity_y_px(-JUMP_SPEED);
@@ -164,6 +174,24 @@ impl Player {
         landed
     }
 
+    pub fn is_jumping(&self) -> bool {
+        self.jumping
+    }
+
+    pub fn stun(&mut self, world: &mut World) {
+        self.stunned = true;
+        self.speed = 0.0;
+        world.bodies[self.body].set_velocity_x_px(0.0);
+    }
+
+    pub fn reach_checkpoint(&mut self) {
+        self.checkpoint_reached = self.stunned;
+    }
+
+    pub fn idle(&mut self) {
+        self.animations.play("idle");
+    }
+
     pub fn can_interact(&self) -> bool {
         !self.stunned
     }
@@ -183,9 +211,15 @@ impl Player {
         (x, y + self.offset_y)
     }
 
-    pub fn render(&self, engine: &mut Engine, world: &World) -> Result<(), String> {
+    pub fn render(&self, engine: &mut Engine, world: &World, opacity: u8) -> Result<(), String> {
+        if self.stunned {
+            return Ok(());
+        }
         let (x, y) = self.sprite_position(world);
-        engine.draw_frame(ATLAS, self.animations.frame(), (x as f32, y as f32), ANCHOR)
+        engine.assets.set_alpha(ATLAS, opacity);
+        let result = engine.draw_frame(ATLAS, self.animations.frame(), (x as f32, y as f32), ANCHOR);
+        engine.assets.set_alpha(ATLAS, u8::MAX);
+        result
     }
 }
 

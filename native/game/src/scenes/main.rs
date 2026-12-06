@@ -25,6 +25,8 @@ const WIND_VOLUME: f32 = 0.2;
 
 const START_HEALTH: u32 = 4;
 const ORB_VOLUME: f32 = 0.08;
+const FIEND_HIT_VOLUME: f32 = 0.3;
+const LOADING_TEXT: &str = "... Loading, please wait ...";
 // Main.create: the player spawns at (150, height - 95) and P2 lets her settle.
 const PLAYER_START: (f64, f64) = (150.0, GAME_HEIGHT as f64 - 95.0);
 // game.world.setBounds(-1024, 0, width + 1024, height) before P2 starts.
@@ -71,6 +73,13 @@ impl Message {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Exit {
+    Menu,
+    Restart,
+    Complete,
+}
+
 pub struct Main {
     level_id: u32,
     level: &'static Level,
@@ -86,8 +95,8 @@ pub struct Main {
     intro_timer: Timer,
     intro: Option<Message>,
     intro_fading: bool,
-    /// Set when quitting: the loading message fades in, then we go to the menu.
-    leaving: Option<Message>,
+    /// Fade out before switching scenes after quitting, defeat or completion.
+    leaving: Option<(Message, Exit)>,
 }
 
 impl Main {
@@ -124,6 +133,35 @@ impl Main {
         })
     }
 
+    fn leave(&mut self, exit: Exit) {
+        let text = if matches!(exit, Exit::Complete) && self.level_id == crate::LAST_LEVEL {
+            "... Wake Up!! ..."
+        } else {
+            LOADING_TEXT
+        };
+        self.leaving = Some((Message::new(text, 0.0, 1.0), exit));
+    }
+
+    fn destination(&self, engine: &mut Engine, exit: Exit) -> SceneId {
+        engine.save.record_score(self.level_id, self.progress.progress);
+        match exit {
+            Exit::Menu => SceneId::Menu,
+            Exit::Restart => SceneId::Main(self.level_id),
+            Exit::Complete => {
+                let next_level = self.level_id + 1;
+                if engine.save.progress().is_none_or(|unlocked| unlocked < next_level) {
+                    engine.save.set_progress(next_level);
+                }
+                if next_level > crate::LAST_LEVEL {
+                    Channel::all().halt();
+                    SceneId::Credits
+                } else {
+                    SceneId::Main(next_level)
+                }
+            }
+        }
+    }
+
     fn render_sky(&self, engine: &mut Engine) -> Result<(), String> {
         let fill = self.level.fill;
         engine.canvas.set_draw_color(Color::RGB((fill >> 16) as u8, (fill >> 8) as u8, fill as u8));
@@ -150,17 +188,17 @@ impl Main {
 
 impl Scene for Main {
     fn update(&mut self, engine: &mut Engine, dt: f32) -> Result<Option<SceneId>, String> {
-        if let Some(leaving) = &mut self.leaving {
+        if let Some((leaving, exit)) = &mut self.leaving {
             leaving.update(dt);
             if leaving.background_alpha.done() {
-                engine.save.record_score(self.level_id, self.progress.progress);
-                return Ok(Some(SceneId::Menu));
+                let exit = *exit;
+                return Ok(Some(self.destination(engine, exit)));
             }
             return Ok(None);
         }
         // ESC / Start works even during the intro, as on web.
         if engine.input.pressed(Action::Quit) {
-            self.leaving = Some(Message::new("... Loading, please wait ...", 0.0, 1.0));
+            self.leave(Exit::Menu);
             return Ok(None);
         }
 
@@ -179,7 +217,8 @@ impl Scene for Main {
         }
 
         // Main.js updates objects first, using the previous frame's scroll speed.
-        let collected = self.objects.update(&mut self.world, self.player.scroll_speed());
+        let events = self.objects.update(&mut self.world, &self.player, dt);
+        let collected = events.orbs;
         if collected > 0 {
             self.orb_count += collected;
             self.health = (self.health + collected).min(START_HEALTH);
@@ -190,9 +229,22 @@ impl Scene for Main {
             }
         }
 
+        let damaged = events.fiend_hits > 0;
+        if damaged {
+            if let Ok(channel) = Channel::all().play(engine.assets.sound("fiend-hit"), 0) {
+                channel.set_volume((FIEND_HIT_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+            }
+            self.health = self.health.saturating_sub(1);
+            self.player.stun(&mut self.world);
+            if self.health == 0 {
+                self.leave(Exit::Restart);
+                return Ok(None);
+            }
+        }
+
         // game.ready is set when the intro starts fading; until then update()
         // returns before the player is updated. Physics steps regardless.
-        if self.intro_fading {
+        if self.intro_fading && !damaged {
             let input = &engine.input;
             let keys = Controls {
                 left: input.held(Action::Left),
@@ -205,17 +257,18 @@ impl Scene for Main {
                 }
             }
         }
-        let player_body = self.player.body;
-        let can_interact = self.player.can_interact();
-        self.world.step(crate::FIXED_STEP, &mut |a, b| {
-            if a == player_body {
-                self.objects.handle_player_overlap(b, can_interact)
-            } else if b == player_body {
-                self.objects.handle_player_overlap(a, can_interact)
-            } else {
-                true
+        let contacts = self.objects.step(&mut self.world, &self.player);
+        if contacts.checkpoint {
+            if self.progress.progress > self.progress.checkpoint {
+                self.objects.clear_behind(engine, &mut self.world);
             }
-        });
+            self.progress.checkpoint = self.progress.progress;
+            self.player.reach_checkpoint();
+        }
+        if contacts.finish && self.intro_fading {
+            self.player.idle();
+            self.leave(Exit::Complete);
+        }
         self.player.animate(dt);
         Ok(None)
     }
@@ -226,7 +279,8 @@ impl Scene for Main {
         let mid_key = format!("background-mid-lvl{}", self.level_id);
         let mid_height = engine.assets.texture(&mid_key).query().height;
         engine.draw_tiled(&mid_key, Rect::new(0, (GAME_HEIGHT - mid_height) as i32, GAME_WIDTH, mid_height), self.progress.mid_tile_x as f32)?;
-        self.player.render(engine, &self.world)?;
+        let opacity = (self.health * u32::from(u8::MAX) / START_HEALTH) as u8;
+        self.player.render(engine, &self.world, opacity)?;
         let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
         engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
         self.objects.render(engine, &self.world)?;
@@ -237,7 +291,7 @@ impl Scene for Main {
         if let Some(intro) = &self.intro {
             intro.render(engine)?;
         }
-        if let Some(leaving) = &self.leaving {
+        if let Some((leaving, _)) = &self.leaving {
             leaving.render(engine)?;
         }
         Ok(())

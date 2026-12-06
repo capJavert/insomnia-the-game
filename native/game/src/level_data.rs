@@ -31,10 +31,14 @@ pub struct Placement {
     pub kind: ObjectKind,
 }
 
+
 #[derive(Clone, Copy)]
 pub enum ObjectKind {
     Rock,
     Orb,
+    Checkpoint,
+    Finish,
+    Fiend { scale: f32 },
     Platform { width: i32, height: i32, angle: i32 },
 }
 
@@ -45,6 +49,19 @@ const fn rock(x: i32, y: i32) -> Placement {
 const fn orb(x: i32, y: i32) -> Placement {
     Placement { x, y, kind: ObjectKind::Orb }
 }
+
+const fn checkpoint(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Checkpoint }
+}
+
+const fn finish(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Finish }
+}
+
+const fn fiend(x: i32, y: i32, scale: f32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Fiend { scale } }
+}
+
 
 const fn platform(x: i32, y: i32, width: i32, height: i32, angle: i32) -> Placement {
     Placement { x, y, kind: ObjectKind::Platform { width, height, angle } }
@@ -62,21 +79,26 @@ const OBJECTS_1: &[Placement] = &[
     rock(8700, 120),
     rock(9800, -50),
     rock(10000, -70),
+    checkpoint(12300, 0),
     rock(12800, 0),
     orb(12800, 320),
     rock(13600, 0),
     orb(13600, 320),
     rock(14400, 0),
     orb(14400, 320),
+    checkpoint(15200, 0),
     rock(15700, 100),
     rock(16000, 450),
     rock(16000, 150),
+    fiend(16500, -40, 0.8),
     rock(18000, -100),
     rock(18400, -50),
     orb(18400, 350),
     rock(18700, -110),
+    checkpoint(20000, 0),
     rock(20500, 100),
     rock(20700, 220),
+    checkpoint(23500, 0),
     rock(26200, -110),
     rock(26500, -60),
     rock(26700, -10),
@@ -88,8 +110,12 @@ const OBJECTS_1: &[Placement] = &[
     rock(28000, 350),
     orb(28500, 800),
     rock(29900, 20),
+    checkpoint(32000, 0),
     rock(32500, 20),
     rock(32800, 90),
+    checkpoint(34700, 0),
+    fiend(37000, -50, 0.8),
+    checkpoint(38000, 0),
     orb(960, 70),
     orb(1320, 70),
     orb(1680, 70),
@@ -122,10 +148,12 @@ const OBJECTS_1: &[Placement] = &[
     rock(28360, 70),
     rock(28720, 70),
     rock(29080, 70),
+    finish(38000, 0),
 ];
 
 const OBJECTS_2: &[Placement] = &[
     rock(3200, 100),
+    checkpoint(7760, 0),
     platform(8000, 0, 40, 150, 0),
     platform(8220, 150, 500, 40, 0),
     platform(8440, 0, 40, 150, 0),
@@ -149,6 +177,7 @@ const OBJECTS_2: &[Placement] = &[
     platform(12340, 230, 500, 40, 0),
     platform(12120, 0, 40, 400, 0),
     platform(12560, 0, 40, 400, 0),
+    checkpoint(13400, 0),
     rock(15470, 100),
     rock(15670, 220),
     rock(16000, 100),
@@ -159,9 +188,12 @@ const OBJECTS_2: &[Placement] = &[
     rock(19240, 160),
     rock(19340, 220),
     rock(19440, 100),
+    checkpoint(22800, 0),
+    checkpoint(28500, 0),
     platform(30770, 0, 40, 150, 0),
     platform(30990, 150, 500, 40, 0),
     platform(31210, 0, 40, 150, 0),
+    checkpoint(33500, 0),
     rock(34000, 100),
     rock(34200, 220),
     orb(34200, 520),
@@ -210,6 +242,7 @@ const OBJECTS_2: &[Placement] = &[
     platform(27450, 0, 40, 150, 0),
     platform(27670, 150, 500, 40, 0),
     platform(27890, 0, 40, 150, 0),
+    finish(35400, 0),
 ];
 
 const OBJECTS_3: &[Placement] = &[
@@ -217,24 +250,32 @@ const OBJECTS_3: &[Placement] = &[
     rock(1200, 160),
     rock(1300, 220),
     rock(1800, 100),
+    checkpoint(2100, 0),
     rock(5000, 500),
     rock(5000, 250),
     rock(5000, 100),
+    fiend(5500, -30, 0.8),
+    checkpoint(6500, 0),
     rock(7000, 100),
     rock(7200, 220),
     orb(7200, 520),
     rock(7300, 160),
     rock(7400, 100),
     platform(7700, 270, 1000, 40, -10),
+    checkpoint(10000, 0),
     platform(10800, 0, 40, 500, 0),
     platform(11020, 500, 500, 40, 0),
     platform(11240, 0, 40, 500, 0),
+    fiend(12020, -40, 1.0),
+    checkpoint(13000, 0),
     rock(13500, 100),
     rock(13700, 220),
     orb(13700, 520),
     rock(14800, 160),
     rock(14900, 100),
     platform(14200, 300, 1000, 40, 10),
+    fiend(14100, -70, 0.6),
+    fiend(14300, -70, 0.6),
     rock(15700, 100),
     rock(15900, 220),
     orb(15900, 520),
@@ -250,6 +291,7 @@ const OBJECTS_3: &[Placement] = &[
     platform(9300, 0, 40, 150, 0),
     platform(9520, 150, 500, 40, 0),
     platform(9740, 0, 40, 150, 0),
+    finish(17100, 0),
 ];
 
 const OBJECTS_4: &[Placement] = &[
@@ -257,15 +299,20 @@ const OBJECTS_4: &[Placement] = &[
     platform(900, 20, 1000, 40, 5),
     platform(2500, 20, 1000, 40, -5),
     platform(2930, 0, 40, 80, -5),
+    checkpoint(3500, 0),
     platform(4470, 20, 1000, 40, -5),
     platform(4900, 0, 40, 80, -5),
     orb(5100, 420),
     platform(5300, 0, 40, 80, 5),
     platform(5730, 20, 1000, 40, 5),
+    checkpoint(3500, 0),
+    checkpoint(8000, 0),
     platform(9600, 0, 40, 500, 0),
     platform(9820, 500, 500, 40, 0),
     platform(10040, 0, 40, 500, 0),
     orb(9830, 620),
+    checkpoint(10200, 0),
+    checkpoint(12000, 0),
     orb(500, 90),
     orb(860, 90),
     orb(1220, 90),
@@ -294,9 +341,22 @@ const OBJECTS_4: &[Placement] = &[
     orb(11720, 90),
     orb(12080, 90),
     orb(12440, 90),
+    finish(15500, 0),
 ];
 
 const OBJECTS_5: &[Placement] = &[
+    checkpoint(4000, 0),
+    checkpoint(10200, 0),
+    fiend(11100, -50, 0.7),
+    fiend(11400, -50, 0.7),
+    fiend(11700, -50, 0.7),
+    fiend(12600, -50, 0.7),
+    fiend(12900, -50, 0.7),
+    fiend(13200, -50, 0.7),
+    fiend(14000, -50, 0.7),
+    fiend(14300, -50, 0.7),
+    fiend(14600, -50, 0.7),
+    checkpoint(16000, 0),
     orb(500, 90),
     orb(860, 90),
     orb(1220, 90),
@@ -330,4 +390,5 @@ const OBJECTS_5: &[Placement] = &[
     orb(16720, 90),
     orb(17080, 90),
     orb(17440, 90),
+    finish(17777, 0),
 ];
