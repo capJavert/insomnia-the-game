@@ -10,7 +10,7 @@ description = "Phase 0: verify rendering, audio, text and input on PS Vita"
 sdl2 = { workspace = true }
 
 [package.metadata.vita]
-title_id = "INSMAB001"
+title_id = "INSMAB000"
 title_name = "Insomnia Spike"
 # Staged by build.rs from ../../static/assets and ../assets
 assets = "../target/spike-assets"

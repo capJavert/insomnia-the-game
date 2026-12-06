@@ -1,0 +1,16 @@
+[package]
+name = "insomnia"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Insomnia, native port of the web game"
+
+[dependencies]
+sdl2 = { workspace = true }
+
+[package.metadata.vita]
+title_id = "INSMAB001"
+title_name = "Insomnia"
+# Staged by build.rs from ../../static/assets and ../assets
+assets = "../target/game-assets"
