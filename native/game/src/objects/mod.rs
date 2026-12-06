@@ -1,5 +1,5 @@
 // src/objects/*.js equivalents.
 
+pub mod level_objects;
 pub mod player;
-pub mod solids;
 pub mod weather;

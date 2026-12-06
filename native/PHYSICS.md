@@ -110,7 +110,14 @@ top y = 0, bottom y = 1080 (normal up).
 - Both objects are kinematic. `Main.update` sets their x velocity from the
   player's previous `getSpeed()` before updating the player and stepping p2.
 
-Circle–circle contacts, dynamic traps, and broadphase gameplay interactions
+## Orb pickups
+
+Orbs scroll with the other objects and bob in half-second intervals at 10 px/s.
+`Main.handleContact` queues a pickup when the player's AABB overlaps an orb's
+20 px-radius body and the player can interact. It rejects the pair before
+narrowphase, even if the circles would touch. The next update removes the orb
+from the broadphase and render list, plays the pickup sound, and awards one orb
+and up to one life. Circle–circle physics, traps and other contact effects
 remain for later slices.
 
 ## Validation

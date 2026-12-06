@@ -13,7 +13,7 @@ use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{self, Level};
 use crate::objects::player::{Controls, Level as Progress, Player};
-use crate::objects::solids::Solids;
+use crate::objects::level_objects::LevelObjects;
 use crate::physics::World;
 use crate::objects::weather::Weather;
 
@@ -24,6 +24,7 @@ pub const WIND_CHANNEL: Channel = Channel(1);
 const WIND_VOLUME: f32 = 0.2;
 
 const START_HEALTH: u32 = 4;
+const ORB_VOLUME: f32 = 0.08;
 // Main.create: the player spawns at (150, height - 95) and P2 lets her settle.
 const PLAYER_START: (f64, f64) = (150.0, GAME_HEIGHT as f64 - 95.0);
 // game.world.setBounds(-1024, 0, width + 1024, height) before P2 starts.
@@ -78,7 +79,7 @@ pub struct Main {
     progress: Progress,
     world: World,
     player: Player,
-    solids: Solids,
+    objects: LevelObjects,
     weather: Weather,
     bottom_tile_x: f32,
     /// clearStartMessage fires after INTRO_SECONDS and starts the fade-out.
@@ -103,7 +104,7 @@ impl Main {
         let mut world = World::with_bounds(WORLD_LEFT, 0.0, GAME_WIDTH as f64 - WORLD_LEFT, GAME_HEIGHT as f64);
         let player = Player::new(&mut world, PLAYER_START.0, PLAYER_START.1);
 
-        let solids = Solids::spawn(engine, &mut world, level.solids)?;
+        let objects = LevelObjects::spawn(engine, &mut world, level.objects)?;
 
         Ok(Self {
             level_id,
@@ -113,7 +114,7 @@ impl Main {
             progress: Progress { progress: 0, checkpoint: 0, mid_tile_x: 0.0 },
             world,
             player,
-            solids,
+            objects,
             weather: Weather::new(engine, level.fog)?,
             bottom_tile_x: 0.0,
             intro_timer: Timer::new(INTRO_SECONDS),
@@ -178,7 +179,16 @@ impl Scene for Main {
         }
 
         // Main.js updates objects first, using the previous frame's scroll speed.
-        self.solids.scroll(&mut self.world, self.player.scroll_speed());
+        let collected = self.objects.update(&mut self.world, self.player.scroll_speed());
+        if collected > 0 {
+            self.orb_count += collected;
+            self.health = (self.health + collected).min(START_HEALTH);
+            for _ in 0..collected {
+                if let Ok(channel) = Channel::all().play(engine.assets.sound("orb-collect"), 0) {
+                    channel.set_volume((ORB_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+                }
+            }
+        }
 
         // game.ready is set when the intro starts fading; until then update()
         // returns before the player is updated. Physics steps regardless.
@@ -195,8 +205,17 @@ impl Scene for Main {
                 }
             }
         }
-        // Main.handleContact allows rock and platform contacts.
-        self.world.step(crate::FIXED_STEP, &mut |_, _| true);
+        let player_body = self.player.body;
+        let can_interact = self.player.can_interact();
+        self.world.step(crate::FIXED_STEP, &mut |a, b| {
+            if a == player_body {
+                self.objects.handle_player_overlap(b, can_interact)
+            } else if b == player_body {
+                self.objects.handle_player_overlap(a, can_interact)
+            } else {
+                true
+            }
+        });
         self.player.animate(dt);
         Ok(None)
     }
@@ -210,7 +229,7 @@ impl Scene for Main {
         self.player.render(engine, &self.world)?;
         let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
         engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
-        self.solids.render(engine, &self.world)?;
+        self.objects.render(engine, &self.world)?;
         self.weather.render_rain(engine)?;
         self.weather.render_fog(engine)?;
         self.render_hud(engine)?;

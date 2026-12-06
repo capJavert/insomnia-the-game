@@ -1,4 +1,4 @@
-// includes/LevelData.js: scene settings and solid geometry.
+// includes/LevelData.js: scene settings and object placement.
 
 pub struct Level {
     /// game.lvlFillColor, drawn behind the background art, whose sky has
@@ -8,15 +8,15 @@ pub struct Level {
     pub fog: bool,
     /// game.day: the sun is shown instead of the moon.
     pub day: bool,
-    pub solids: &'static [Solid],
+    pub objects: &'static [Placement],
 }
 
 const LEVELS: [Level; crate::LAST_LEVEL as usize] = [
-    Level { fill: 0x354a55, intro: "... Beware of the Shadows swallowed by Fog ...", fog: true, day: false, solids: SOLIDS_1 },
-    Level { fill: 0x355455, intro: "... A danger that lurks below ...", fog: true, day: false, solids: SOLIDS_2 },
-    Level { fill: 0x366077, intro: "... Darkness grasps The Middle of the Night ...", fog: true, day: false, solids: SOLIDS_3 },
-    Level { fill: 0x366077, intro: "... Fog still holds her Strings ...", fog: true, day: false, solids: SOLIDS_4 },
-    Level { fill: 0x6a95ad, intro: "... New Dawn ...", fog: true, day: true, solids: SOLIDS_5 },
+    Level { fill: 0x354a55, intro: "... Beware of the Shadows swallowed by Fog ...", fog: true, day: false, objects: OBJECTS_1 },
+    Level { fill: 0x355455, intro: "... A danger that lurks below ...", fog: true, day: false, objects: OBJECTS_2 },
+    Level { fill: 0x366077, intro: "... Darkness grasps The Middle of the Night ...", fog: true, day: false, objects: OBJECTS_3 },
+    Level { fill: 0x366077, intro: "... Fog still holds her Strings ...", fog: true, day: false, objects: OBJECTS_4 },
+    Level { fill: 0x6a95ad, intro: "... New Dawn ...", fog: true, day: true, objects: OBJECTS_5 },
 ];
 
 pub fn level(id: u32) -> &'static Level {
@@ -24,29 +24,34 @@ pub fn level(id: u32) -> &'static Level {
 }
 
 #[derive(Clone, Copy)]
-pub struct Solid {
+pub struct Placement {
     pub x: i32,
     /// Height above the floor, as used in LevelData.js.
     pub y: i32,
-    pub kind: SolidKind,
+    pub kind: ObjectKind,
 }
 
 #[derive(Clone, Copy)]
-pub enum SolidKind {
+pub enum ObjectKind {
     Rock,
+    Orb,
     Platform { width: i32, height: i32, angle: i32 },
 }
 
-const fn rock(x: i32, y: i32) -> Solid {
-    Solid { x, y, kind: SolidKind::Rock }
+const fn rock(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Rock }
 }
 
-const fn platform(x: i32, y: i32, width: i32, height: i32, angle: i32) -> Solid {
-    Solid { x, y, kind: SolidKind::Platform { width, height, angle } }
+const fn orb(x: i32, y: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Orb }
+}
+
+const fn platform(x: i32, y: i32, width: i32, height: i32, angle: i32) -> Placement {
+    Placement { x, y, kind: ObjectKind::Platform { width, height, angle } }
 }
 
 // Keep the source order, including the three overlapping rocks in level 1.
-const SOLIDS_1: &[Solid] = &[
+const OBJECTS_1: &[Placement] = &[
     rock(2500, -50),
     rock(2700, 100),
     rock(5900, 0),
@@ -58,13 +63,17 @@ const SOLIDS_1: &[Solid] = &[
     rock(9800, -50),
     rock(10000, -70),
     rock(12800, 0),
+    orb(12800, 320),
     rock(13600, 0),
+    orb(13600, 320),
     rock(14400, 0),
+    orb(14400, 320),
     rock(15700, 100),
     rock(16000, 450),
     rock(16000, 150),
     rock(18000, -100),
     rock(18400, -50),
+    orb(18400, 350),
     rock(18700, -110),
     rock(20500, 100),
     rock(20700, 220),
@@ -77,9 +86,37 @@ const SOLIDS_1: &[Solid] = &[
     rock(27600, 250),
     rock(28000, 110),
     rock(28000, 350),
+    orb(28500, 800),
     rock(29900, 20),
     rock(32500, 20),
     rock(32800, 90),
+    orb(960, 70),
+    orb(1320, 70),
+    orb(1680, 70),
+    orb(2040, 70),
+    orb(3160, 70),
+    orb(3520, 70),
+    orb(3880, 70),
+    orb(6560, 70),
+    orb(6920, 70),
+    orb(7280, 70),
+    orb(7640, 70),
+    orb(10300, 70),
+    orb(10660, 70),
+    orb(11020, 70),
+    orb(11380, 70),
+    orb(11740, 70),
+    orb(12100, 70),
+    orb(21400, 70),
+    orb(21760, 70),
+    orb(22120, 70),
+    orb(22480, 70),
+    orb(22840, 70),
+    orb(23200, 70),
+    orb(23560, 70),
+    orb(23920, 70),
+    orb(24280, 70),
+    orb(24640, 70),
     // Helpers.linearRockGenerator
     rock(28000, 70),
     rock(28360, 70),
@@ -87,7 +124,7 @@ const SOLIDS_1: &[Solid] = &[
     rock(29080, 70),
 ];
 
-const SOLIDS_2: &[Solid] = &[
+const OBJECTS_2: &[Placement] = &[
     rock(3200, 100),
     platform(8000, 0, 40, 150, 0),
     platform(8220, 150, 500, 40, 0),
@@ -102,10 +139,12 @@ const SOLIDS_2: &[Solid] = &[
     platform(10580, 230, 500, 40, 0),
     platform(10360, 0, 40, 400, 0),
     platform(10800, 0, 40, 400, 0),
+    orb(11020, 700),
     platform(11460, 400, 500, 40, 0),
     platform(11460, 230, 500, 40, 0),
     platform(11240, 0, 40, 400, 0),
     platform(11680, 0, 40, 400, 0),
+    orb(11900, 700),
     platform(12340, 400, 500, 40, 0),
     platform(12340, 230, 500, 40, 0),
     platform(12120, 0, 40, 400, 0),
@@ -125,8 +164,15 @@ const SOLIDS_2: &[Solid] = &[
     platform(31210, 0, 40, 150, 0),
     rock(34000, 100),
     rock(34200, 220),
+    orb(34200, 520),
     rock(34300, 160),
     rock(34400, 100),
+    orb(1000, 70),
+    orb(1360, 70),
+    orb(1720, 70),
+    orb(2080, 70),
+    orb(2440, 70),
+    orb(2800, 70),
     // Helpers.bitmapPlatformGenerator at x = 4060 (flip = false)
     platform(4060, 0, 40, 150, 0),
     platform(4280, 150, 500, 40, 0),
@@ -137,6 +183,13 @@ const SOLIDS_2: &[Solid] = &[
     platform(5160, 0, 40, 400, 0),
     platform(5600, 0, 40, 400, 0),
     platform(5950, 30, 800, 40, 30),
+    orb(19900, 70),
+    orb(20260, 70),
+    orb(20620, 70),
+    orb(20980, 70),
+    orb(21340, 70),
+    orb(21700, 70),
+    orb(22060, 70),
     // Helpers.bitmapPlatformGenerator at x = 23000 (flip = false)
     platform(23000, 0, 40, 150, 0),
     platform(23220, 150, 500, 40, 0),
@@ -159,7 +212,7 @@ const SOLIDS_2: &[Solid] = &[
     platform(27890, 0, 40, 150, 0),
 ];
 
-const SOLIDS_3: &[Solid] = &[
+const OBJECTS_3: &[Placement] = &[
     rock(1000, 100),
     rock(1200, 160),
     rock(1300, 220),
@@ -169,6 +222,7 @@ const SOLIDS_3: &[Solid] = &[
     rock(5000, 100),
     rock(7000, 100),
     rock(7200, 220),
+    orb(7200, 520),
     rock(7300, 160),
     rock(7400, 100),
     platform(7700, 270, 1000, 40, -10),
@@ -177,11 +231,13 @@ const SOLIDS_3: &[Solid] = &[
     platform(11240, 0, 40, 500, 0),
     rock(13500, 100),
     rock(13700, 220),
+    orb(13700, 520),
     rock(14800, 160),
     rock(14900, 100),
     platform(14200, 300, 1000, 40, 10),
     rock(15700, 100),
     rock(15900, 220),
+    orb(15900, 520),
     rock(16000, 160),
     rock(16100, 100),
     // Helpers.bitmapPlatformGenerator at x = 7850 (flip = true)
@@ -196,18 +252,33 @@ const SOLIDS_3: &[Solid] = &[
     platform(9740, 0, 40, 150, 0),
 ];
 
-const SOLIDS_4: &[Solid] = &[
+const OBJECTS_4: &[Placement] = &[
     platform(470, 0, 40, 80, 5),
     platform(900, 20, 1000, 40, 5),
     platform(2500, 20, 1000, 40, -5),
     platform(2930, 0, 40, 80, -5),
     platform(4470, 20, 1000, 40, -5),
     platform(4900, 0, 40, 80, -5),
+    orb(5100, 420),
     platform(5300, 0, 40, 80, 5),
     platform(5730, 20, 1000, 40, 5),
     platform(9600, 0, 40, 500, 0),
     platform(9820, 500, 500, 40, 0),
     platform(10040, 0, 40, 500, 0),
+    orb(9830, 620),
+    orb(500, 90),
+    orb(860, 90),
+    orb(1220, 90),
+    orb(1580, 90),
+    orb(1940, 90),
+    orb(2300, 90),
+    orb(2660, 90),
+    orb(3020, 90),
+    orb(3380, 90),
+    orb(3740, 90),
+    orb(5300, 90),
+    orb(5660, 90),
+    orb(6020, 90),
     // Helpers.bitmapPlatformGenerator at x = 6200 (flip = false)
     platform(6200, 0, 40, 150, 0),
     platform(6420, 150, 500, 40, 0),
@@ -218,9 +289,27 @@ const SOLIDS_4: &[Solid] = &[
     platform(7300, 0, 40, 400, 0),
     platform(7740, 0, 40, 400, 0),
     platform(8090, 30, 800, 40, 30),
+    orb(11000, 90),
+    orb(11360, 90),
+    orb(11720, 90),
+    orb(12080, 90),
+    orb(12440, 90),
 ];
 
-const SOLIDS_5: &[Solid] = &[
+const OBJECTS_5: &[Placement] = &[
+    orb(500, 90),
+    orb(860, 90),
+    orb(1220, 90),
+    orb(1580, 90),
+    orb(1940, 90),
+    orb(2300, 90),
+    orb(2660, 90),
+    orb(3020, 90),
+    orb(3380, 90),
+    orb(3740, 90),
+    orb(5300, 90),
+    orb(5660, 90),
+    orb(6020, 90),
     // Helpers.bitmapPlatformGenerator at x = 6200 (flip = false)
     platform(6200, 0, 40, 150, 0),
     platform(6420, 150, 500, 40, 0),
@@ -231,4 +320,14 @@ const SOLIDS_5: &[Solid] = &[
     platform(7300, 0, 40, 400, 0),
     platform(7740, 0, 40, 400, 0),
     platform(8090, 30, 800, 40, 30),
+    orb(8700, 90),
+    orb(9060, 90),
+    orb(9420, 90),
+    orb(9780, 90),
+    orb(10140, 90),
+    orb(16000, 90),
+    orb(16360, 90),
+    orb(16720, 90),
+    orb(17080, 90),
+    orb(17440, 90),
 ];

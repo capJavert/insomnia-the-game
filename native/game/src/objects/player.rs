@@ -164,6 +164,10 @@ impl Player {
         landed
     }
 
+    pub fn can_interact(&self) -> bool {
+        !self.stunned
+    }
+
     /// Player.getSpeed: how fast level objects move while the world scrolls.
     pub fn scroll_speed(&self) -> f64 {
         if self.speed != 0.0 { -self.speed / self.modifier } else { 0.0 }

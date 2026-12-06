@@ -176,6 +176,10 @@ impl Body {
         Self::new(BodyType::Dynamic, position_px, 0.0, mass, Shape::Circle { radius: -pxmi(radius_px) }, true)
     }
 
+    pub fn kinematic_circle(position_px: (f64, f64), radius_px: f64) -> Self {
+        Self::new(BodyType::Kinematic, position_px, 0.0, 0.0, Shape::Circle { radius: -pxmi(radius_px) }, true)
+    }
+
     pub fn kinematic_convex(position_px: (f64, f64), fixtures: Arc<ConvexFixtures>) -> Self {
         Self::new(BodyType::Kinematic, position_px, 0.0, 0.0, Shape::Convex(fixtures), true)
     }
@@ -296,6 +300,14 @@ impl World {
         self.axis_list.push((id, body.bounds()));
         self.bodies.push(body);
         id
+    }
+
+    /// Disables a consumed kinematic object without changing the other body IDs.
+    pub fn deactivate_kinematic(&mut self, id: BodyId) {
+        let body = &mut self.bodies[id];
+        debug_assert_eq!(body.kind, BodyType::Kinematic);
+        body.velocity = [0.0; 2];
+        self.axis_list.retain(|(active, _)| *active != id);
     }
 
     /// World.internalStep. `filter` is Phaser's postBroadphase callback
