@@ -1,0 +1,6 @@
+[toolchain]
+# Vita target is tier 3: std is built from source (cargo-vita passes -Z build-std),
+# which needs nightly + rust-src.
+channel = "nightly-2026-12-05"
+components = ["rust-src"]
+profile = "minimal"

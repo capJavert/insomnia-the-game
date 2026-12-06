@@ -1,0 +1,26 @@
+[package]
+name = "insomnia"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "Insomnia, native port of the web game"
+
+[dependencies]
+sdl2 = { workspace = true }
+# Texture atlas (TexturePacker) and physics shape (PhysicsEditor) JSON files.
+serde_json = "=1.0.154"
+
+[build-dependencies]
+# Generates the Vita bubble icon (an indexed PNG) from the menu logo.
+png = "=0.18.1"
+
+[features]
+# Development builds: performance overlay toggled with Triangle / F3.
+# Build test VPKs with `cargo vita build vpk -- --release -p insomnia --features dev`.
+dev = []
+
+[package.metadata.vita]
+title_id = "INSMAB001"
+title_name = "Insomnia"
+# Staged by build.rs from ../../static/assets and ../assets
+assets = "../target/game-assets-vita"
