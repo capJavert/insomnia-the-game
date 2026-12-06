@@ -1,0 +1,4 @@
+# Desktop builds link SDL2 from ~/sdl2-desktop/install (built by ~/sdl2-desktop/build.sh
+# at the same versions VitaSDK ships). Vita builds are unaffected: cargo-vita uses
+# arm-vita-eabi-pkg-config, which clears PKG_CONFIG_PATH and only reads $VITASDK.
+# Set desktop PKG_CONFIG_PATH in the local shell.
