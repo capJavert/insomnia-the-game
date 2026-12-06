@@ -1,0 +1,21 @@
+# Project-local approvals for the native Insomnia workflow.
+# Keep dependency resolution locked and offline.
+prefix_rule(
+    pattern = ["cargo", ["run", "build", "test"], "--locked", "--offline", "-p", "insomnia", "--features", "dev"],
+    decision = "allow",
+    justification = "Build, test, and launch the native Insomnia development game.",
+    match = [
+        "cargo run --locked --offline -p insomnia --features dev -- --scene main --level 1",
+        "cargo build --locked --offline -p insomnia --features dev",
+        "cargo test --locked --offline -p insomnia --features dev",
+    ],
+    not_match = ["cargo install example", "cargo update", "cargo run -p other"],
+)
+
+prefix_rule(
+    pattern = ["cargo", "vita", "build", "vpk", "--", "--release", "--locked", "--offline", "-p", "insomnia", "--features", "dev"],
+    decision = "allow",
+    justification = "Build the native Insomnia development VPK for Vita playtests.",
+    match = ["cargo vita build vpk -- --release --locked --offline -p insomnia --features dev"],
+    not_match = ["cargo vita upload", "cargo vita build vpk -- --release -p other"],
+)
