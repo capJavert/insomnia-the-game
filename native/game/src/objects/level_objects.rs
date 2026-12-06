@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use sdl2::mixer::{self, Channel};
 use sdl2::pixels::Color;
 use sdl2::rect::FRect;
 
@@ -11,6 +12,7 @@ use crate::level_data::{ObjectKind, Placement};
 use crate::physics::{Body, BodyId, ConvexFixtures, World};
 
 use super::fiend::{self, Fiend};
+use super::flying_fiend::{FlyingFiend, FrameSizes, IdleSound};
 use super::player::Player;
 
 const ROCK: &str = "rock";
@@ -28,6 +30,7 @@ enum Object {
     Checkpoint,
     Finish,
     Fiend(Fiend),
+    FlyingFiend { enemy: FlyingFiend, idle_channel: Channel },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,6 +46,7 @@ enum PlayerOverlap {
 pub struct ObjectEvents {
     pub orbs: u32,
     pub fiend_hits: u32,
+    pub flying_audio: Vec<(Channel, IdleSound)>,
 }
 
 #[derive(PartialEq)]
@@ -88,9 +92,12 @@ impl LevelObjects {
         let fiend_half_height = f64::from(engine.assets.frame(
             fiend::ATLAS, &FrameId::Name(fiend::INITIAL_FRAME.to_owned()),
         ).height()) / 2.0;
+        let flying_sizes = FrameSizes::from_engine(engine);
+        let mut next_channel = crate::BACKGROUND_CHANNELS;
+        let flying_count = layout.iter().filter(|item| matches!(item.kind, ObjectKind::FlyingFiend { .. })).count();
+        mixer::reserve_channels(next_channel + flying_count as i32);
         let objects = layout.iter().map(|item| {
-            let x = f64::from(item.x);
-            let y = f64::from(GAME_HEIGHT) - f64::from(item.y);
+            let (x, y) = item.screen_position();
             let (body, object) = match item.kind {
                 ObjectKind::Rock => (
                     Body::kinematic_convex((x, y), Arc::clone(rocks.as_ref().unwrap())),
@@ -122,6 +129,15 @@ impl LevelObjects {
                         Object::Fiend(fiend),
                     )
                 }
+                ObjectKind::FlyingFiend { scale } => {
+                    let enemy = FlyingFiend::new(scale, flying_sizes);
+                    // FlyingFiend enables the body at the level position, before
+                    // its temporary sprite-only y offsets.
+                    let body = Body::kinematic_circle((x, y), enemy.radius());
+                    let idle_channel = Channel(next_channel);
+                    next_channel += 1;
+                    (body, Object::FlyingFiend { enemy, idle_channel })
+                }
             };
             (world.add(body), object)
         }).collect();
@@ -152,6 +168,22 @@ impl LevelObjects {
                         events.fiend_hits += 1;
                     }
                 }
+                Object::FlyingFiend { enemy, idle_channel } => {
+                    if !enemy.gone() {
+                        let flight = enemy.update(dt, &mut world.bodies[*body], player_x, scroll_speed);
+                        if flight.hit {
+                            events.fiend_hits += 1;
+                        }
+                        if let Some(sound) = flight.sound {
+                            events.flying_audio.push((*idle_channel, sound));
+                        }
+                        if flight.vanished {
+                            world.deactivate_kinematic(*body);
+                        }
+                    }
+                    // Flight applies the scrolling velocity only in the states that use it.
+                    continue;
+                }
                 _ => {}
             }
             world.bodies[*body].set_velocity_x_px(scroll_speed);
@@ -180,6 +212,9 @@ impl LevelObjects {
             }
             Object::Fiend(fiend) => {
                 if can_take_hit && fiend.queue_attack() { PlayerOverlap::Hit } else { PlayerOverlap::Ignore }
+            }
+            Object::FlyingFiend { enemy, .. } => {
+                if can_take_hit && enemy.queue_attack() { PlayerOverlap::Hit } else { PlayerOverlap::Ignore }
             }
             Object::Finish => PlayerOverlap::Finish,
             _ => PlayerOverlap::Solid,
@@ -213,6 +248,9 @@ impl LevelObjects {
             let width = Self::half_width(engine, object, rock_radius, orb_half_size);
             let keep = world.bodies[*body].position_px().0 + width >= 0.0;
             if !keep {
+                if let Object::FlyingFiend { idle_channel, .. } = object {
+                    idle_channel.halt();
+                }
                 world.deactivate_kinematic(*body);
             }
             keep
@@ -225,6 +263,7 @@ impl LevelObjects {
             Object::Orb(_) => orb_half_size,
             Object::Checkpoint | Object::Finish => CHECKPOINT_WIDTH / 2.0,
             Object::Fiend(fiend) => fiend.half_width(engine),
+            Object::FlyingFiend { enemy, .. } => enemy.half_width(),
             Object::Platform { width, height, .. } => f64::from(*width).hypot(f64::from(*height)) / 2.0,
         }
     }
@@ -244,6 +283,7 @@ impl LevelObjects {
                 Object::Rock => engine.draw_frame(ROCK, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Orb(_) => engine.draw_frame(ORB, &FrameId::Index(0), (x as f32, y as f32), (0.5, 0.5))?,
                 Object::Fiend(ref fiend) => fiend.render(engine, x, y)?,
+                Object::FlyingFiend { ref enemy, .. } => enemy.render(engine, x, y)?,
                 Object::Checkpoint | Object::Finish => {}
                 Object::Platform { width, height, angle } => {
                     let (width, height) = (width as f32, height as f32);

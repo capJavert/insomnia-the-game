@@ -26,11 +26,23 @@ pub fn level(id: u32) -> &'static Level {
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub x: i32,
-    /// Height above the floor, as used in LevelData.js.
+    /// Height above the floor, except for flying fiends (screen Y).
     pub y: i32,
     pub kind: ObjectKind,
 }
 
+impl Placement {
+    pub fn screen_position(&self) -> (f64, f64) {
+        let y = f64::from(self.y);
+        // The deployed FlyingFiend constructor uses Y directly; the
+        // checked-in web source flips it like a ground object.
+        let y = match self.kind {
+            ObjectKind::FlyingFiend { .. } => y,
+            _ => f64::from(crate::engine::GAME_HEIGHT) - y,
+        };
+        (f64::from(self.x), y)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum ObjectKind {
@@ -39,6 +51,7 @@ pub enum ObjectKind {
     Checkpoint,
     Finish,
     Fiend { scale: f32 },
+    FlyingFiend { scale: f32 },
     Platform { width: i32, height: i32, angle: i32 },
 }
 
@@ -62,6 +75,9 @@ const fn fiend(x: i32, y: i32, scale: f32) -> Placement {
     Placement { x, y, kind: ObjectKind::Fiend { scale } }
 }
 
+const fn flying_fiend(x: i32, y: i32, scale: f32) -> Placement {
+    Placement { x, y, kind: ObjectKind::FlyingFiend { scale } }
+}
 
 const fn platform(x: i32, y: i32, width: i32, height: i32, angle: i32) -> Placement {
     Placement { x, y, kind: ObjectKind::Platform { width, height, angle } }
@@ -98,7 +114,10 @@ const OBJECTS_1: &[Placement] = &[
     checkpoint(20000, 0),
     rock(20500, 100),
     rock(20700, 220),
+    flying_fiend(21300, 100, 0.4),
     checkpoint(23500, 0),
+    flying_fiend(25000, 100, 0.4),
+    flying_fiend(26000, 200, 0.4),
     rock(26200, -110),
     rock(26500, -60),
     rock(26700, -10),
@@ -113,6 +132,7 @@ const OBJECTS_1: &[Placement] = &[
     checkpoint(32000, 0),
     rock(32500, 20),
     rock(32800, 90),
+    flying_fiend(33200, 150, 0.7),
     checkpoint(34700, 0),
     fiend(37000, -50, 0.8),
     checkpoint(38000, 0),
@@ -190,6 +210,7 @@ const OBJECTS_2: &[Placement] = &[
     rock(19440, 100),
     checkpoint(22800, 0),
     checkpoint(28500, 0),
+    flying_fiend(30190, 200, 0.4),
     platform(30770, 0, 40, 150, 0),
     platform(30990, 150, 500, 40, 0),
     platform(31210, 0, 40, 150, 0),
@@ -267,6 +288,7 @@ const OBJECTS_3: &[Placement] = &[
     platform(11020, 500, 500, 40, 0),
     platform(11240, 0, 40, 500, 0),
     fiend(12020, -40, 1.0),
+    flying_fiend(12520, 300, 0.5),
     checkpoint(13000, 0),
     rock(13500, 100),
     rock(13700, 220),
@@ -312,7 +334,9 @@ const OBJECTS_4: &[Placement] = &[
     platform(10040, 0, 40, 500, 0),
     orb(9830, 620),
     checkpoint(10200, 0),
+    flying_fiend(11200, 200, 0.4),
     checkpoint(12000, 0),
+    flying_fiend(14000, 300, 0.5),
     orb(500, 90),
     orb(860, 90),
     orb(1220, 90),
@@ -346,6 +370,7 @@ const OBJECTS_4: &[Placement] = &[
 
 const OBJECTS_5: &[Placement] = &[
     checkpoint(4000, 0),
+    flying_fiend(5000, 300, 0.6),
     checkpoint(10200, 0),
     fiend(11100, -50, 0.7),
     fiend(11400, -50, 0.7),

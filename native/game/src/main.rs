@@ -26,6 +26,7 @@ use engine::{Engine, Screen};
 use scenes::SceneId;
 
 const SCREEN_WIDTH: u32 = 960;
+const BACKGROUND_CHANNELS: i32 = 2;
 const SCREEN_HEIGHT: u32 = 544;
 /// Boot.js game.lastLvlId.
 pub const LAST_LEVEL: u32 = 5;
@@ -92,7 +93,7 @@ fn main() -> Result<(), String> {
     let _mixer = sdl2::mixer::init(sdl2::mixer::InitFlag::MP3)?;
     sdl2::mixer::allocate_channels(16);
     // Channels 0 and 1 hold the level's background loops (scenes::main).
-    sdl2::mixer::reserve_channels(2);
+    sdl2::mixer::reserve_channels(BACKGROUND_CHANNELS);
 
     let mut engine = Engine::new(canvas, Input::new(controllers, screen))?;
     let mut events = sdl.event_pump()?;

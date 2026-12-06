@@ -13,6 +13,7 @@ use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
 use crate::level_data::{self, Level};
 use crate::objects::player::{Controls, Level as Progress, Player};
+use crate::objects::flying_fiend::IdleSound;
 use crate::objects::level_objects::LevelObjects;
 use crate::physics::World;
 use crate::objects::weather::Weather;
@@ -26,6 +27,7 @@ const WIND_VOLUME: f32 = 0.2;
 const START_HEALTH: u32 = 4;
 const ORB_VOLUME: f32 = 0.08;
 const FIEND_HIT_VOLUME: f32 = 0.3;
+const FLYING_IDLE_VOLUME: f32 = 0.6;
 const LOADING_TEXT: &str = "... Loading, please wait ...";
 // Main.create: the player spawns at (150, height - 95) and P2 lets her settle.
 const PLAYER_START: (f64, f64) = (150.0, GAME_HEIGHT as f64 - 95.0);
@@ -218,6 +220,15 @@ impl Scene for Main {
 
         // Main.js updates objects first, using the previous frame's scroll speed.
         let events = self.objects.update(&mut self.world, &self.player, dt);
+        for (channel, sound) in events.flying_audio {
+            match sound {
+                IdleSound::Play => {
+                    channel.set_volume((FLYING_IDLE_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+                    let _ = channel.play(engine.assets.sound("flying-shadow-idle"), 0);
+                }
+                IdleSound::Stop => channel.halt(),
+            }
+        }
         let collected = events.orbs;
         if collected > 0 {
             self.orb_count += collected;

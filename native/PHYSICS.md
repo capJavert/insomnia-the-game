@@ -132,6 +132,13 @@ and up to one life. Circle–circle physics and traps remain for later slices.
   takes one life, and starts its one-second cooldown.
 - The player hides and scrolls the level backward while stunned. Checkpoints
   still interact during this rewind. At zero lives the level restarts.
+- Flying fiends use the level data's Y as a screen coordinate, as measured in
+  the deployed web game. The checked-in web constructor instead subtracts it
+  from the game height. The Level 1 flyers spawn at Y 100, 100, 200 and 150.
+  They hover at 50 px/s in one-second intervals and start their dive
+  at 570 px/s down and left, then fly horizontally at 1425 px/s once their
+  sprite reaches the low-flight threshold. A flying fiend can damage the player
+  once on broadphase overlap and fades over half a second after the hit.
 - Traps and their interaction hints are deferred until their mechanics are active.
 
 ## Validation
