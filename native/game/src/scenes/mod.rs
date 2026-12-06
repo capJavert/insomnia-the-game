@@ -57,6 +57,6 @@ pub fn create(id: SceneId, engine: &mut Engine) -> Result<Box<dyn Scene>, String
         SceneId::Controls => Box::new(controls::Controls::new(engine)?),
         SceneId::Stats => Box::new(stats::Stats::new(engine)?),
         SceneId::Credits => Box::new(credits::Credits::new(engine)?),
-        SceneId::Main(level) => Box::new(main::Main::new(level)),
+        SceneId::Main(level) => Box::new(main::Main::new(engine, level)?),
     })
 }

@@ -1,28 +1,187 @@
-// states/Main.js, the game itself. Placeholder until step 1c: shows the level
-// number; Quit returns to the menu.
+// states/Main.js, the game itself. Step 1c covers everything except the
+// player, level objects and physics: backgrounds, sun/moon, weather, sounds,
+// HUD, the level intro message and quitting back to the menu.
+
+use sdl2::mixer::Channel;
+use sdl2::pixels::Color;
+use sdl2::rect::Rect;
+use sdl2::render::BlendMode;
 
 use super::{Scene, SceneId};
 use crate::engine::input::Action;
 use crate::engine::text::TextStyle;
+use crate::engine::tween::{Timer, Tween};
 use crate::engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
+use crate::level_data::{self, Level};
+use crate::objects::weather::Weather;
+
+/// Mixer channels reserved for the two background loops (see main.rs), so
+/// sound effects never take them.
+pub const RAIN_CHANNEL: Channel = Channel(0);
+pub const WIND_CHANNEL: Channel = Channel(1);
+const WIND_VOLUME: f32 = 0.2;
+
+const START_HEALTH: u32 = 4;
+const INTRO_SECONDS: f32 = 4.0;
+const INTRO_TEXT_FADE: f32 = 0.5;
+const INTRO_BACKGROUND_FADE: f32 = 2.0;
+// backgroundBottom.tilePosition.x -= 3 every frame, i.e. 180 px/s at 60 fps.
+const GROUND_FOG_SPEED: f32 = -180.0;
+const BOTTOM_KEY: &str = "background-bottom";
+
+/// The black full-screen message with centered text: the level intro, which
+/// fades out, and the loading message shown when leaving, which fades in.
+struct Message {
+    text: String,
+    text_alpha: Tween,
+    background_alpha: Tween,
+}
+
+impl Message {
+    fn new(text: &str, from: f32, to: f32) -> Self {
+        Self {
+            text: text.to_owned(),
+            text_alpha: Tween::new(from, to, INTRO_TEXT_FADE),
+            background_alpha: Tween::new(from, to, INTRO_BACKGROUND_FADE),
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        self.text_alpha.update(dt);
+        self.background_alpha.update(dt);
+    }
+
+    fn render(&self, engine: &mut Engine) -> Result<(), String> {
+        let canvas = &mut engine.canvas;
+        canvas.set_blend_mode(BlendMode::Blend);
+        canvas.set_draw_color(Color::RGBA(0, 0, 0, (self.background_alpha.value() * 255.0).round() as u8));
+        canvas.fill_rect(Rect::new(0, 0, GAME_WIDTH, GAME_HEIGHT))?;
+        canvas.set_blend_mode(BlendMode::None);
+        let center = (GAME_WIDTH as f32 / 2.0, GAME_HEIGHT as f32 / 2.0);
+        engine.text.draw(&mut engine.canvas, &self.text, &TextStyle::new(60), center, (0.5, 0.5), self.text_alpha.value())
+    }
+}
 
 pub struct Main {
-    level: u32,
+    level_id: u32,
+    level: &'static Level,
+    health: u32,
+    orb_count: u32,
+    progress: i64,
+    weather: Weather,
+    mid_tile_x: f32,
+    bottom_tile_x: f32,
+    /// clearStartMessage fires after INTRO_SECONDS and starts the fade-out.
+    intro_timer: Timer,
+    intro: Option<Message>,
+    intro_fading: bool,
+    /// Set when quitting: the loading message fades in, then we go to the menu.
+    leaving: Option<Message>,
 }
 
 impl Main {
-    pub fn new(level: u32) -> Self {
-        Self { level }
+    pub fn new(engine: &mut Engine, level_id: u32) -> Result<Self, String> {
+        let level = level_data::level(level_id);
+
+        // New sound objects start playing once decoded; the menu paused the old ones.
+        Channel::all().halt();
+        RAIN_CHANNEL.set_volume(sdl2::mixer::MAX_VOLUME);
+        RAIN_CHANNEL.play(engine.assets.sound("background-rain"), -1)?;
+        WIND_CHANNEL.set_volume((WIND_VOLUME * sdl2::mixer::MAX_VOLUME as f32).round() as i32);
+        WIND_CHANNEL.play(engine.assets.sound("background-wind"), -1)?;
+
+        Ok(Self {
+            level_id,
+            level,
+            health: START_HEALTH,
+            orb_count: 0,
+            progress: 0,
+            weather: Weather::new(engine, level.fog)?,
+            mid_tile_x: 0.0,
+            bottom_tile_x: 0.0,
+            intro_timer: Timer::new(INTRO_SECONDS),
+            intro: Some(Message::new(level.intro, 1.0, 1.0)),
+            intro_fading: false,
+            leaving: None,
+        })
+    }
+
+    fn render_sky(&self, engine: &mut Engine) -> Result<(), String> {
+        let fill = self.level.fill;
+        engine.canvas.set_draw_color(Color::RGB((fill >> 16) as u8, (fill >> 8) as u8, fill as u8));
+        engine.canvas.fill_rect(Rect::new(0, 0, GAME_WIDTH, GAME_HEIGHT))?;
+
+        // DayCycle: static sun on day levels, otherwise the moon; behind the
+        // background art. Their rise/set tweens are disabled on web.
+        if self.level.day {
+            let width = engine.assets.texture("sun").query().width as f32;
+            engine.draw_image("sun", (GAME_WIDTH as f32 / 2.0 - width / 2.0, 750.0), (0.0, 0.0), 1.0)
+        } else {
+            let x = (GAME_WIDTH - GAME_WIDTH / 4) as f32;
+            engine.draw_image("moon", (x, 150.0 * self.level_id as f32), (0.0, 0.0), 1.0)
+        }
+    }
+
+    fn render_hud(&self, engine: &mut Engine) -> Result<(), String> {
+        let style = TextStyle::hud(28);
+        engine.text.draw(&mut engine.canvas, &format!("Lives: {}", self.health), &style, (200.0, 60.0), (0.5, 0.5), 1.0)?;
+        let orbs = format!("Orbs collected: {}", self.orb_count);
+        engine.text.draw(&mut engine.canvas, &orbs, &style, ((GAME_WIDTH - 200) as f32, 60.0), (0.5, 0.5), 1.0)
     }
 }
 
 impl Scene for Main {
-    fn update(&mut self, engine: &mut Engine, _dt: f32) -> Result<Option<SceneId>, String> {
-        Ok(engine.input.pressed(Action::Quit).then_some(SceneId::Menu))
+    fn update(&mut self, engine: &mut Engine, dt: f32) -> Result<Option<SceneId>, String> {
+        if let Some(leaving) = &mut self.leaving {
+            leaving.update(dt);
+            if leaving.background_alpha.done() {
+                engine.save.record_score(self.level_id, self.progress);
+                return Ok(Some(SceneId::Menu));
+            }
+            return Ok(None);
+        }
+        // ESC / Start works even during the intro, as on web.
+        if engine.input.pressed(Action::Quit) {
+            self.leaving = Some(Message::new("... Loading, please wait ...", 0.0, 1.0));
+            return Ok(None);
+        }
+
+        self.bottom_tile_x += GROUND_FOG_SPEED * dt;
+        self.weather.update(dt);
+
+        if self.intro_timer.update(dt) {
+            self.intro = Some(Message::new(self.level.intro, 1.0, 0.0));
+            self.intro_fading = true;
+        }
+        if let Some(intro) = &mut self.intro {
+            intro.update(dt);
+            if self.intro_fading && intro.background_alpha.done() {
+                self.intro = None;
+            }
+        }
+        Ok(None)
     }
 
     fn render(&mut self, engine: &mut Engine) -> Result<(), String> {
-        let center = (GAME_WIDTH as f32 / 2.0, GAME_HEIGHT as f32 / 2.0);
-        engine.text.draw(&mut engine.canvas, &format!("... Level {} ...", self.level), &TextStyle::new(60), center, (0.5, 0.5), 1.0)
+        self.render_sky(engine)?;
+
+        let mid_key = format!("background-mid-lvl{}", self.level_id);
+        let mid_height = engine.assets.texture(&mid_key).query().height;
+        engine.draw_tiled(&mid_key, Rect::new(0, (GAME_HEIGHT - mid_height) as i32, GAME_WIDTH, mid_height), self.mid_tile_x)?;
+        // (player goes here)
+        let bottom_height = engine.assets.texture(BOTTOM_KEY).query().height;
+        engine.draw_tiled(BOTTOM_KEY, Rect::new(0, (GAME_HEIGHT - bottom_height) as i32, GAME_WIDTH, bottom_height), self.bottom_tile_x)?;
+        // (level objects go here)
+        self.weather.render_rain(engine)?;
+        self.weather.render_fog(engine)?;
+        self.render_hud(engine)?;
+
+        if let Some(intro) = &self.intro {
+            intro.render(engine)?;
+        }
+        if let Some(leaving) = &self.leaving {
+            leaving.render(engine)?;
+        }
+        Ok(())
     }
 }

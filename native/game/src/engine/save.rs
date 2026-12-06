@@ -68,4 +68,14 @@ impl Save {
     pub fn score(&self, level: u32) -> Option<i64> {
         self.scores[level as usize - 1]
     }
+
+    /// Main.gameOver / mainMenu / gameEnd: keep the best progress per level.
+    /// Like the web build, an unplayed level records even 0.
+    pub fn record_score(&mut self, level: u32, progress: i64) {
+        let slot = &mut self.scores[level as usize - 1];
+        if slot.is_none_or(|best| best < progress) {
+            *slot = Some(progress);
+            self.write();
+        }
+    }
 }

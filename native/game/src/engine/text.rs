@@ -13,20 +13,37 @@ use sdl2::video::WindowContext;
 
 use super::asset_path;
 
-// The web build loads 'IM Fell DW Pica' from Google Fonts; we bundle the same font.
-const FELL: &str = "fonts/IMFePIrm28P.ttf";
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    /// 'IM Fell DW Pica', which the web build loads from Google Fonts; bundled.
+    Fell,
+    /// The in-game HUD uses Arial, which can't be redistributed; Liberation
+    /// Sans has the same metrics.
+    Hud,
+}
 
-/// Phaser.Text.fontPropertiesCache values measured in Chrome for the sizes the
-/// game uses: (ascent, descent). Other sizes fall back to the font's metrics.
-fn phaser_metrics(size: u16) -> Option<(i32, i32)> {
-    match size {
-        48 => Some((44, 21)),
-        60 => Some((55, 24)),
+impl Face {
+    fn path(self) -> &'static str {
+        match self {
+            Face::Fell => "fonts/IMFePIrm28P.ttf",
+            Face::Hud => "fonts/LiberationSans-Regular.ttf",
+        }
+    }
+}
+
+/// Phaser.Text.fontPropertiesCache values measured in Chrome for the fonts the
+/// game uses: (ascent, descent). Others fall back to the font's own metrics.
+fn phaser_metrics(face: Face, size: u16) -> Option<(i32, i32)> {
+    match (face, size) {
+        (Face::Fell, 48) => Some((44, 21)),
+        (Face::Fell, 60) => Some((55, 24)),
+        (Face::Hud, 28) => Some((26, 12)),
         _ => None,
     }
 }
 
 pub struct TextStyle {
+    pub face: Face,
     pub size: u16,
     pub color: Color,
     // MenuButton hover uses fontWeight 'bold'. IM Fell has no bold face, so
@@ -40,15 +57,19 @@ const BOLD_OFFSET: f32 = 2.0;
 
 impl TextStyle {
     pub fn new(size: u16) -> Self {
-        Self { size, color: Color::WHITE, bold: false }
+        Self { face: Face::Fell, size, color: Color::WHITE, bold: false }
+    }
+
+    pub fn hud(size: u16) -> Self {
+        Self { face: Face::Hud, ..Self::new(size) }
     }
 }
 
 pub struct Text {
     creator: &'static TextureCreator<WindowContext>,
     ttf: &'static Sdl2TtfContext,
-    fonts: HashMap<u16, Font<'static, 'static>>,
-    cache: HashMap<(String, u16, u32), Texture<'static>>,
+    fonts: HashMap<(Face, u16), Font<'static, 'static>>,
+    cache: HashMap<(String, Face, u16, u32), Texture<'static>>,
 }
 
 impl Text {
@@ -63,17 +84,18 @@ impl Text {
     }
 
     fn font(&mut self, style: &TextStyle) -> Result<&Font<'static, 'static>, String> {
-        if !self.fonts.contains_key(&style.size) {
-            let font = self.ttf.load_font(asset_path(FELL), style.size)?;
-            self.fonts.insert(style.size, font);
+        let key = (style.face, style.size);
+        if !self.fonts.contains_key(&key) {
+            let font = self.ttf.load_font(asset_path(style.face.path()), style.size)?;
+            self.fonts.insert(key, font);
         }
-        Ok(&self.fonts[&style.size])
+        Ok(&self.fonts[&key])
     }
 
     /// (line height, offset from line top to where the SDL render's top goes).
     fn line_metrics(&mut self, style: &TextStyle) -> Result<(i32, i32), String> {
         let font = self.font(style)?;
-        Ok(match phaser_metrics(style.size) {
+        Ok(match phaser_metrics(style.face, style.size) {
             // SDL_ttf renders put the baseline at the font's ascent.
             Some((ascent, descent)) => (ascent + descent, ascent - font.ascent()),
             None => (font.height(), 0),
@@ -85,7 +107,7 @@ impl Text {
         if line.is_empty() {
             return Ok(None);
         }
-        let key = (line.to_owned(), style.size, u32::from_be_bytes([style.color.r, style.color.g, style.color.b, 0]));
+        let key = (line.to_owned(), style.face, style.size, u32::from_be_bytes([style.color.r, style.color.g, style.color.b, 0]));
         if !self.cache.contains_key(&key) {
             let surface = self.font(style)?.render(line).blended(style.color).map_err(|e| e.to_string())?;
             let texture = self.creator.create_texture_from_surface(&surface).map_err(|e| e.to_string())?;
@@ -96,6 +118,14 @@ impl Text {
 
     fn line_width(&mut self, line: &str, style: &TextStyle) -> Result<f32, String> {
         Ok(self.line(line, style)?.map_or(0.0, |texture| texture.query().width as f32))
+    }
+
+    /// Renders one line into a new texture, bypassing the cache; for labels
+    /// that change often (the dev overlay).
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub fn render(&mut self, line: &str, style: &TextStyle) -> Result<Texture<'static>, String> {
+        let surface = self.font(style)?.render(line).blended(style.color).map_err(|e| e.to_string())?;
+        self.creator.create_texture_from_surface(&surface).map_err(|e| e.to_string())
     }
 
     /// Size of the text box in game pixels, as Phaser's text.width / text.height.

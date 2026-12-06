@@ -12,7 +12,7 @@ use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
 use sdl2::GameControllerSubsystem;
 
-use super::{GAME_HEIGHT, GAME_WIDTH};
+use super::Screen;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
@@ -24,6 +24,9 @@ pub enum Action {
     Back,
     Interact,
     Quit,
+    /// Dev builds: toggles the performance overlay.
+    #[cfg(feature = "dev")]
+    Debug,
 }
 
 impl Action {
@@ -38,6 +41,8 @@ impl Action {
             "back" => Self::Back,
             "interact" => Self::Interact,
             "quit" => Self::Quit,
+            #[cfg(feature = "dev")]
+            "debug" => Self::Debug,
             _ => return None,
         })
     }
@@ -49,6 +54,7 @@ const TOUCH_MOUSE_ID: u32 = u32::MAX;
 
 pub struct Input {
     controllers: GameControllerSubsystem,
+    screen: Screen,
     open: Vec<GameController>,
     held: HashSet<Action>,
     pressed: HashSet<Action>,
@@ -59,9 +65,10 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(controllers: GameControllerSubsystem) -> Self {
+    pub fn new(controllers: GameControllerSubsystem, screen: Screen) -> Self {
         Self {
             controllers,
+            screen,
             open: Vec::new(),
             held: HashSet::new(),
             pressed: HashSet::new(),
@@ -121,10 +128,14 @@ impl Input {
                 self.taps.push((x, y));
             }
             // Finger coordinates are normalized to the touch panel, which covers
-            // the whole screen; the logical game area fills it except for the
-            // letterbox, small enough to ignore for menu taps.
+            // the whole screen; map them into the centered game area. (Mouse
+            // events arrive already relative to it: SDL converts them using
+            // the renderer's viewport.)
             Event::FingerDown { x, y, .. } => {
-                self.taps.push(((x * GAME_WIDTH as f32) as i32, (y * GAME_HEIGHT as f32) as i32));
+                let area = self.screen.game_area();
+                let x = x * self.screen.width as f32 - area.x() as f32;
+                let y = y * self.screen.height as f32 - area.y() as f32;
+                self.taps.push((x as i32, y as i32));
             }
             _ => {}
         }
@@ -141,6 +152,8 @@ fn key_actions(key: Keycode) -> &'static [Action] {
         Keycode::Backspace => &[Action::Back],
         Keycode::A => &[Action::Interact],
         Keycode::Escape => &[Action::Quit, Action::Back],
+        #[cfg(feature = "dev")]
+        Keycode::F3 => &[Action::Debug],
         _ => &[],
     }
 }
@@ -156,6 +169,9 @@ fn button_actions(button: Button) -> &'static [Action] {
         Button::B => &[Action::Back],
         Button::X => &[Action::Interact],
         Button::Start => &[Action::Quit],
+        // Triangle
+        #[cfg(feature = "dev")]
+        Button::Y => &[Action::Debug],
         _ => &[],
     }
 }

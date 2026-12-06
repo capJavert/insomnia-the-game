@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use sdl2::image::LoadTexture;
 use sdl2::mixer::Chunk;
+use sdl2::pixels::{Color, PixelFormatEnum};
+use sdl2::surface::Surface;
 use sdl2::render::{Texture, TextureCreator};
 use sdl2::video::WindowContext;
 
@@ -60,6 +62,15 @@ impl Assets {
                 self.physics.insert(key, path);
             }
         }
+        Ok(())
+    }
+
+    /// A flat-colored texture, like the game.add.bitmapData fills on web.
+    pub fn insert_solid(&mut self, key: &'static str, width: u32, height: u32, color: Color) -> Result<(), String> {
+        let mut surface = Surface::new(width, height, PixelFormatEnum::RGBA32)?;
+        surface.fill_rect(None, color)?;
+        let texture = self.creator.create_texture_from_surface(&surface).map_err(|e| e.to_string())?;
+        self.textures.insert(key, texture);
         Ok(())
     }
 

@@ -2,3 +2,11 @@
 # at the same versions VitaSDK ships). Vita builds are unaffected: cargo-vita uses
 # arm-vita-eabi-pkg-config, which clears PKG_CONFIG_PATH and only reads $VITASDK.
 # Set desktop PKG_CONFIG_PATH in the local shell.
+
+# Supply-chain cooldown (Cargo >= 1.100): never resolve crate versions published
+# less than 14 days ago; too-new versions are skipped (resolver default "deny").
+# Versions already in Cargo.lock are kept, so regenerate the lock after changing
+# this. One-off override for an urgent fix:
+#   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
+[registry]
+global-min-publish-age = "14 days"

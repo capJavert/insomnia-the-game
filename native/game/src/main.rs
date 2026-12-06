@@ -9,6 +9,8 @@
 // frame to stdout as PNG and exits, for comparing against the web build.
 
 mod engine;
+mod level_data;
+mod objects;
 mod scenes;
 
 use std::time::Instant;
@@ -19,7 +21,7 @@ use sdl2::pixels::{Color, PixelFormatEnum};
 use sdl2::surface::Surface;
 
 use engine::input::{Action, Input};
-use engine::{Engine, GAME_HEIGHT, GAME_WIDTH};
+use engine::{Engine, Screen};
 use scenes::SceneId;
 
 const SCREEN_WIDTH: u32 = 960;
@@ -48,6 +50,10 @@ fn main() -> Result<(), String> {
 
     // Phaser's canvas smooths scaled images; SDL defaults to nearest neighbour.
     sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "1");
+    // Screenshot runs are silent: audio still loads and plays, into a null device.
+    if shot_at.is_some() {
+        sdl2::hint::set("SDL_AUDIODRIVER", "dummy");
+    }
 
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -60,17 +66,22 @@ fn main() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().accelerated().present_vsync().build().map_err(|e| e.to_string())?;
-    // Boot.js: ScaleManager.SHOW_ALL, i.e. letterboxed uniform scaling.
-    canvas.set_logical_size(GAME_WIDTH, GAME_HEIGHT).map_err(|e| e.to_string())?;
+    let screen = Screen::fit(canvas.output_size()?);
+    canvas.set_logical_size(screen.width, screen.height).map_err(|e| e.to_string())?;
 
     let _image = sdl2::image::init(sdl2::image::InitFlag::PNG)?;
     sdl2::mixer::open_audio(44_100, sdl2::mixer::DEFAULT_FORMAT, 2, 1024)?;
     let _mixer = sdl2::mixer::init(sdl2::mixer::InitFlag::MP3)?;
     sdl2::mixer::allocate_channels(16);
+    // Channels 0 and 1 hold the level's background loops (scenes::main).
+    sdl2::mixer::reserve_channels(2);
 
-    let mut engine = Engine::new(canvas, Input::new(controllers))?;
+    let mut engine = Engine::new(canvas, Input::new(controllers, screen))?;
     let mut events = sdl.event_pump()?;
     let mut scene = scenes::preload(first);
+    let mut scene_name = String::from("Preload");
+    #[cfg(feature = "dev")]
+    let mut overlay = engine::debug::DebugOverlay::default();
     let mut loading = true;
     let mut game_time = 0.0;
     let mut last_frame = Instant::now();
@@ -95,14 +106,37 @@ fn main() -> Result<(), String> {
             }
         }
 
-        if let Some(next) = scene.update(&mut engine, dt)? {
-            scene = scenes::create(next, &mut engine)?;
-            loading = false;
+        #[cfg(feature = "dev")]
+        if engine.input.pressed(Action::Debug) {
+            overlay.visible = !overlay.visible;
         }
 
+        let update_start = Instant::now();
+        if let Some(next) = scene.update(&mut engine, dt)? {
+            scene = scenes::create(next, &mut engine)?;
+            scene_name = format!("{next:?}");
+            loading = false;
+        }
+        let update_time = update_start.elapsed();
+
+        // Clear the whole screen, letterbox included, then draw the game in
+        // its centered 1920x1080 area.
+        engine.canvas.set_viewport(None);
+        engine.canvas.set_clip_rect(None);
         engine.canvas.set_draw_color(Color::BLACK);
         engine.canvas.clear();
+        engine.canvas.set_viewport(screen.game_area());
+        engine.clip_to_game();
+        let render_start = Instant::now();
         scene.render(&mut engine)?;
+        let render_time = render_start.elapsed();
+        #[cfg(feature = "dev")]
+        {
+            overlay.record(&mut engine, dt, update_time, render_time, &scene_name)?;
+            overlay.render(&mut engine)?;
+        }
+        #[cfg(not(feature = "dev"))]
+        let _ = (update_time, render_time, &scene_name);
         // Screenshot time counts from the first scene after loading, so shots
         // don't depend on how fast assets load.
         if !loading {
@@ -111,7 +145,7 @@ fn main() -> Result<(), String> {
 
         if let Some(at) = shot_at {
             if game_time >= at {
-                return write_shot(&engine);
+                return write_shot(&mut engine);
             }
             continue;
         }
@@ -119,8 +153,9 @@ fn main() -> Result<(), String> {
     }
 }
 
-fn write_shot(engine: &Engine) -> Result<(), String> {
+fn write_shot(engine: &mut Engine) -> Result<(), String> {
     // Read back before present: the backbuffer is undefined afterwards on some renderers.
+    engine.canvas.set_viewport(None);
     let format = PixelFormatEnum::ABGR8888;
     let (width, height) = engine.canvas.output_size()?;
     let mut pixels = engine.canvas.read_pixels(None, format)?;

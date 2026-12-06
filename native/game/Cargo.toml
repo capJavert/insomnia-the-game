@@ -9,6 +9,15 @@ description = "Insomnia, native port of the web game"
 [dependencies]
 sdl2 = { workspace = true }
 
+[build-dependencies]
+# Generates the Vita bubble icon (an indexed PNG) from the menu logo.
+png = "=0.18.1"
+
+[features]
+# Development builds: performance overlay toggled with Triangle / F3.
+# Build test VPKs with `cargo vita build vpk -- --release -p insomnia --features dev`.
+dev = []
+
 [package.metadata.vita]
 title_id = "INSMAB001"
 title_name = "Insomnia"
